@@ -141,7 +141,23 @@ fn parse_dispatch_max_tokens_env(raw: Option<&str>) -> Option<u64> {
         .filter(|v| *v > 0)
 }
 
+/// The output-cap parameter name is per-PROVIDER, not per-flavor: OpenAI
+/// retired `max_tokens` on current models — gpt-5 / o-series reject it with
+/// HTTP 400 "Unsupported parameter: 'max_tokens' ... Use
+/// 'max_completion_tokens' instead" (found live: gpt-5 had NEVER dispatched
+/// successfully through ATO). Every other openai-compatible provider
+/// (minimax/deepseek/qwen/zai/grok) still expects `max_tokens`, and anthropic
+/// requires it.
+fn output_cap_param(provider_slug: &str) -> &'static str {
+    if provider_slug == "openai" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    }
+}
+
 fn inject_dispatch_max_tokens(
+    provider_slug: &str,
     flavor: &str,
     body: &mut serde_json::Value,
     dispatch_max_tokens: Option<u64>,
@@ -151,13 +167,12 @@ fn inject_dispatch_max_tokens(
             body["generationConfig"]["maxOutputTokens"] = serde_json::json!(max_tokens);
         } else {
             // anthropic AND openai-ish: these request bodies already carry a
-            // hardcoded `max_tokens` (8192) — OVERRIDE it. Do NOT add
-            // `max_completion_tokens` beside it: OpenAI-compat providers
-            // (minimax/deepseek/qwen) honor only `max_tokens`, so the real
-            // cap would silently stay 8192 while the receipt records the env
-            // value — and real OpenAI treats the two fields as mutually
-            // exclusive (HTTP 400).
-            body["max_tokens"] = serde_json::json!(max_tokens);
+            // hardcoded default cap — OVERRIDE the same field the body used
+            // (see output_cap_param). Never TWO cap fields in one request:
+            // compat providers honor only `max_tokens` (the real cap would
+            // silently diverge from the receipt) and real OpenAI 400s when
+            // both are present.
+            body[output_cap_param(provider_slug)] = serde_json::json!(max_tokens);
         }
     }
 }
@@ -272,7 +287,7 @@ pub fn dispatch_with_history(
         if let Some(t) = sampling_temperature {
             body["generationConfig"]["temperature"] = serde_json::json!(t);
         }
-        inject_dispatch_max_tokens(provider.flavor, &mut body, dispatch_max_tokens);
+        inject_dispatch_max_tokens(provider.slug, provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, false, false)
     } else if provider.flavor == "anthropic" {
         // Anthropic Messages API. Same {role, content} shape as
@@ -293,7 +308,7 @@ pub fn dispatch_with_history(
         if let Some(t) = sampling_temperature {
             body["temperature"] = serde_json::json!(t);
         }
-        inject_dispatch_max_tokens(provider.flavor, &mut body, dispatch_max_tokens);
+        inject_dispatch_max_tokens(provider.slug, provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, false, true)
     } else {
         let url = format!("{}{}", provider.base_url, provider.path);
@@ -312,12 +327,13 @@ pub fn dispatch_with_history(
             // command surfaces 30k+-char prompts where a 4096-token
             // reply caps out mid-sentence. 8192 stays under most
             // providers' free-tier cost cliffs.
-            "max_tokens": 8192,
         });
+        // Cap param name is per-provider (gpt-5-class 400s on `max_tokens`).
+        body[output_cap_param(provider.slug)] = serde_json::json!(8192);
         if let Some(t) = sampling_temperature {
             body["temperature"] = serde_json::json!(t);
         }
-        inject_dispatch_max_tokens(provider.flavor, &mut body, dispatch_max_tokens);
+        inject_dispatch_max_tokens(provider.slug, provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, true, false)
     };
 
@@ -543,12 +559,13 @@ where
         .collect();
     messages.push(serde_json::json!({"role": "user", "content": prompt}));
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "max_tokens": 4096,
         "stream": true,
     });
+    // Cap param name is per-provider (gpt-5-class 400s on `max_tokens`).
+    body[output_cap_param(provider.slug)] = serde_json::json!(4096);
 
     let start = std::time::Instant::now();
     let resp = client
@@ -1334,7 +1351,7 @@ mod gemini_parse_tests {
 
 #[cfg(test)]
 mod dispatch_max_tokens_tests {
-    use super::{inject_dispatch_max_tokens, parse_dispatch_max_tokens_env};
+    use super::{inject_dispatch_max_tokens, output_cap_param, parse_dispatch_max_tokens_env};
     use serde_json::json;
 
     #[test]
@@ -1353,7 +1370,7 @@ mod dispatch_max_tokens_tests {
         let mut body = json!({
             "generationConfig": { "maxOutputTokens": 16384 }
         });
-        inject_dispatch_max_tokens("gemini", &mut body, Some(2048));
+        inject_dispatch_max_tokens("google", "gemini", &mut body, Some(2048));
         assert_eq!(body["generationConfig"]["maxOutputTokens"], json!(2048));
     }
 
@@ -1362,22 +1379,37 @@ mod dispatch_max_tokens_tests {
         let mut body = json!({
             "max_tokens": 8192
         });
-        inject_dispatch_max_tokens("anthropic", &mut body, Some(1024));
+        inject_dispatch_max_tokens("anthropic", "anthropic", &mut body, Some(1024));
         assert_eq!(body["max_tokens"], json!(1024));
     }
 
     #[test]
-    fn openaiish_overrides_hardcoded_max_tokens_never_adds_a_second_field() {
-        // War-room F3: compat providers (minimax/deepseek/qwen) honor only
-        // `max_tokens` — adding `max_completion_tokens` beside the hardcoded
-        // 8192 left the REAL cap at 8192 while the hashed receipt recorded
-        // the env value; and real OpenAI 400s when both fields are present.
+    fn compat_providers_override_max_tokens_never_add_a_second_field() {
+        // Compat providers (minimax/deepseek/qwen) honor only `max_tokens` —
+        // two cap fields in one request means the real cap silently diverges
+        // from the hashed receipt.
         let mut body = json!({
             "max_tokens": 8192
         });
-        inject_dispatch_max_tokens("openai", &mut body, Some(512));
+        inject_dispatch_max_tokens("minimax", "minimax", &mut body, Some(512));
         assert_eq!(body["max_tokens"], json!(512));
         assert!(body.get("max_completion_tokens").is_none());
+    }
+
+    #[test]
+    fn real_openai_uses_max_completion_tokens_exclusively() {
+        // gpt-5-class models 400 on `max_tokens` ("Use 'max_completion_tokens'
+        // instead") — found live; gpt-5 had never dispatched through ATO. The
+        // body builder now sets max_completion_tokens for slug=openai, and
+        // the env override writes the SAME field.
+        assert_eq!(output_cap_param("openai"), "max_completion_tokens");
+        assert_eq!(output_cap_param("minimax"), "max_tokens");
+        let mut body = json!({
+            "max_completion_tokens": 8192
+        });
+        inject_dispatch_max_tokens("openai", "openai", &mut body, Some(512));
+        assert_eq!(body["max_completion_tokens"], json!(512));
+        assert!(body.get("max_tokens").is_none());
     }
 
     #[test]
@@ -1387,7 +1419,7 @@ mod dispatch_max_tokens_tests {
             "max_tokens": 8192
         });
         let before = body.clone();
-        inject_dispatch_max_tokens("gemini", &mut body, None);
+        inject_dispatch_max_tokens("google", "gemini", &mut body, None);
         assert_eq!(body, before);
     }
 }
