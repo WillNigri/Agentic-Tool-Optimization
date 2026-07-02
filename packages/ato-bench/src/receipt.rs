@@ -91,6 +91,17 @@ pub struct HarnessConfig {
     pub system_prompt: Option<String>,
     /// Template wrapping each problem statement. `{{problem}}` is substituted.
     pub prompt_wrapper: String,
+    /// Template wrapping FUNCTIONAL problem statements (`{{problem}}` and
+    /// `{{starter_code}}` substituted). `None` on stdin-only runs — the field
+    /// is skipped when absent so pre-functional harness hashes are preserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_wrapper_functional: Option<String>,
+    /// Version tag of the functional driver + preamble used to execute
+    /// call-based problems (`grader::FUNCTIONAL_DRIVER_VERSION`). `None` on
+    /// stdin-only runs (same hash-preservation rule as above). Driver text
+    /// changes bump the tag → the hash honestly changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functional_driver: Option<String>,
     /// Stop sequences passed to the model.
     #[serde(default)]
     pub stop_tokens: Vec<String>,
@@ -267,6 +278,14 @@ fn parse_date_bound(s: &str, bound: Bound) -> Option<DateBound> {
         (None, Some(_)) => return None,
     };
     Some(DateBound(year, month, day))
+}
+
+/// Is `s` a date the contamination classifier can interpret (`YYYY`, `YYYY-MM`,
+/// `YYYY-MM-DD`, or an RFC3339 timestamp with such a prefix)? Callers accepting
+/// user-supplied cutoffs validate with this so a typo'd date fails loudly at
+/// the flag instead of silently classifying every task `Unknown`.
+pub fn is_parseable_cutoff(s: &str) -> bool {
+    parse_date_bound(s, Bound::Start).is_some()
 }
 
 /// Classify a task's contamination status.
@@ -483,6 +502,30 @@ mod tests {
             stable_hash(&v),
             "f48a38ddf4a0294d766d769993f9948a68e7f62d833c0a3c05d954d0fa93cdd9"
         );
+    }
+
+    #[test]
+    fn stdin_only_harness_hash_is_preserved_across_functional_fields() {
+        // The functional fields are skip_serializing_if-None precisely so a
+        // stdin-only harness serializes byte-identically to the pre-functional
+        // layout — existing receipts stay comparable. Setting either field
+        // must change the hash.
+        let base = HarnessConfig {
+            system_prompt: None,
+            prompt_wrapper: "{{problem}}".into(),
+            prompt_wrapper_functional: None,
+            functional_driver: None,
+            stop_tokens: vec![],
+            sampling: Sampling::default(),
+            grader: GraderConfig::default(),
+        };
+        let json = serde_json::to_string(&base).unwrap();
+        assert!(!json.contains("prompt_wrapper_functional"));
+        assert!(!json.contains("functional_driver"));
+
+        let mut with = base.clone();
+        with.functional_driver = Some("ato-bench/functional-driver/v1".into());
+        assert_ne!(base.hash(), with.hash());
     }
 
     #[test]
