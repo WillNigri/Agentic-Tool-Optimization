@@ -88,6 +88,16 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 0.0)]
     temperature: f64,
 
+    /// Max output tokens per dispatch. Explicit + generous by default: a
+    /// response truncated at the provider's cap loses its closing code fence
+    /// and the program can't be graded on its merits. Recorded in the
+    /// receipt's sampling (part of the harness hash) — 0 is rejected here so
+    /// the recorded value is always the value actually dispatched. Enforced
+    /// on API-key dispatches; CLI-subscription runtimes don't accept a cap,
+    /// so there it is advisory (same precedent as --temperature).
+    #[arg(long, default_value_t = 65_536, value_parser = clap::value_parser!(u64).range(1..))]
+    max_tokens: u64,
+
     /// Per-test wall-clock limit in milliseconds.
     #[arg(long, default_value_t = 10_000)]
     wall_ms: u64,
@@ -325,7 +335,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         sampling: Sampling {
             temperature: args.temperature,
             top_p: None,
-            max_tokens: None,
+            max_tokens: Some(args.max_tokens),
             seed: None,
             attempts: 1,
         },
@@ -393,6 +403,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &prompt,
                 db_path,
                 args.temperature,
+                args.max_tokens,
                 &wr_id,
             ) {
                 Ok(rec) => {
@@ -461,6 +472,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_one(
     exe: &std::path::Path,
     runtime: &str,
@@ -468,6 +480,7 @@ fn dispatch_one(
     prompt: &str,
     db_path: &str,
     temperature: f64,
+    max_tokens: u64,
     wr_id: &str,
 ) -> Result<DispatchReceipt> {
     let out = Command::new(exe)
@@ -481,6 +494,7 @@ fn dispatch_one(
         .arg("--db")
         .arg(db_path)
         .env("ATO_DISPATCH_TEMPERATURE", format!("{temperature}"))
+        .env("ATO_DISPATCH_MAX_TOKENS", format!("{max_tokens}"))
         .output()
         .with_context(|| format!("spawn `ato dispatch {runtime}`"))?;
     if !out.status.success() {
