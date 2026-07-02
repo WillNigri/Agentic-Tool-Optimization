@@ -221,15 +221,6 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
             .partial_cmp(&a.point)
             .unwrap_or(std::cmp::Ordering::Equal)
     };
-    let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
-    let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
-    let by_cost_then_latency = |a: &Candidate, b: &Candidate| {
-        cost(a)
-            .partial_cmp(&cost(b))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| ms(a).partial_cmp(&ms(b)).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| by_point(a, b))
-    };
 
     // Order everything by point for DISPLAY (eligible first).
     candidates.sort_by(|a, b| b.key_available.cmp(&a.key_available).then(by_point(a, b)));
@@ -246,21 +237,7 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
             candidates.len()
         );
     }
-    // The indistinguishable set: everyone whose CI overlaps the front-runner's.
-    let front = &eligible[0];
-    let overlaps_front = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
-    let mut tied: Vec<Candidate> = eligible.iter().filter(|c| overlaps_front(c)).cloned().collect();
-    let tie_broken_by_cost = tied.len() > 1;
-    tied.sort_by(by_cost_then_latency);
-    let winner = tied[0].clone();
-    let tie_note = tie_broken_by_cost.then(|| {
-        let others: Vec<String> = tied
-            .iter()
-            .skip(1)
-            .map(|c| c.model.clone())
-            .collect();
-        others.join(", ")
-    });
+    let (winner, tie_broken_by_cost, tie_note) = pick_winner(&eligible);
     // Candidates on different rate bases (contamination-clean vs
     // all-scorable) aren't measuring quite the same thing — rank them, but
     // say so loudly (war-room F3).
@@ -309,6 +286,42 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The decision rule, pure and testable (war-room R3 note): callers pass the
+/// ELIGIBLE candidates ordered by point estimate descending. Everyone whose
+/// CI overlaps the front-runner's forms the statistically-indistinguishable
+/// set; within it accuracy cannot honestly decide, so cost, then latency,
+/// then point pick the winner. Unknown cost/latency sorts last (∞ — a known
+/// number beats an unknown one). Returns (winner, tie_broken_by_cost,
+/// names-of-tied-others).
+fn pick_winner(eligible: &[Candidate]) -> (Candidate, bool, Option<String>) {
+    let front = &eligible[0];
+    let overlaps_front = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
+    let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
+    let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
+    let mut tied: Vec<Candidate> = eligible.iter().filter(|c| overlaps_front(c)).cloned().collect();
+    let tie_broken_by_cost = tied.len() > 1;
+    tied.sort_by(|a, b| {
+        cost(a)
+            .partial_cmp(&cost(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ms(a).partial_cmp(&ms(b)).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.point
+                    .partial_cmp(&a.point)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    let winner = tied[0].clone();
+    let tie_note = tie_broken_by_cost.then(|| {
+        tied.iter()
+            .skip(1)
+            .map(|c| c.model.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    (winner, tie_broken_by_cost, tie_note)
 }
 
 fn print_advisory(
@@ -405,4 +418,88 @@ fn toml_snippet(task: &str, winner: &Candidate, group: &EvidenceGroup) -> String
         winner.receipts,
         winner.latest_run_date
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(model: &str, point: f64, lo: f64, hi: f64, cost: Option<f64>, ms: Option<f64>) -> Candidate {
+        Candidate {
+            model: model.into(),
+            provider: "p".into(),
+            key_available: true,
+            rate_basis: "clean",
+            passes: (point * 10.0) as u64,
+            n: 10,
+            point,
+            ci_low: lo,
+            ci_high: hi,
+            receipts: 1,
+            latest_run_date: "2026-07-02".into(),
+            cost_per_task: cost,
+            ms_per_task: ms,
+        }
+    }
+
+    #[test]
+    fn clear_accuracy_winner_is_not_relabelled_a_cost_tie() {
+        // The R2 bug class: CIs DON'T overlap → accuracy decides, and the
+        // output must not claim a cost tie-break.
+        let eligible = vec![
+            cand("strong", 0.9, 0.75, 0.97, Some(1.0), Some(100.0)),
+            cand("weak", 0.4, 0.15, 0.70, Some(0.01), Some(10.0)),
+        ];
+        let (w, tie, note) = pick_winner(&eligible);
+        assert_eq!(w.model, "strong");
+        assert!(!tie);
+        assert!(note.is_none());
+    }
+
+    #[test]
+    fn overlapping_cis_are_decided_by_cost_then_latency() {
+        // Overlap → indistinguishable → cheaper wins even at a lower point.
+        let eligible = vec![
+            cand("pricier", 0.85, 0.60, 0.96, Some(0.20), Some(200.0)),
+            cand("cheaper", 0.80, 0.55, 0.93, Some(0.02), Some(30.0)),
+        ];
+        let (w, tie, note) = pick_winner(&eligible);
+        assert_eq!(w.model, "cheaper");
+        assert!(tie);
+        assert_eq!(note.as_deref(), Some("pricier"));
+    }
+
+    #[test]
+    fn non_overlapping_third_candidate_stays_out_of_the_tied_set() {
+        let eligible = vec![
+            cand("a", 0.85, 0.60, 0.96, Some(0.20), Some(200.0)),
+            cand("b", 0.80, 0.55, 0.93, Some(0.02), Some(30.0)),
+            // far below: no overlap with the front-runner
+            cand("c", 0.20, 0.05, 0.45, Some(0.001), Some(1.0)),
+        ];
+        let (w, _, note) = pick_winner(&eligible);
+        assert_eq!(w.model, "b");
+        assert_eq!(note.as_deref(), Some("a"), "c must not appear in the tied set");
+    }
+
+    #[test]
+    fn known_cost_beats_unknown_cost_in_a_tie() {
+        let eligible = vec![
+            cand("known", 0.8, 0.5, 0.95, Some(0.50), Some(100.0)),
+            cand("unknown", 0.8, 0.5, 0.95, None, None),
+        ];
+        let (w, tie, _) = pick_winner(&eligible);
+        assert_eq!(w.model, "known");
+        assert!(tie);
+    }
+
+    #[test]
+    fn equal_cost_falls_to_latency() {
+        let eligible = vec![
+            cand("slow", 0.8, 0.5, 0.95, Some(0.10), Some(500.0)),
+            cand("fast", 0.8, 0.5, 0.95, Some(0.10), Some(50.0)),
+        ];
+        let (w, _, _) = pick_winner(&eligible);
+        assert_eq!(w.model, "fast");
+    }
 }
