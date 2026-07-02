@@ -56,11 +56,88 @@ fn is_python_identifier(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Detect an integer token outside the i64..=u64 range in raw JSON text.
+///
+/// serde_json's default number model is 64-bit: a wider integer silently
+/// degrades to a lossy f64 on parse, which would hand the model corrupted
+/// arguments or mis-compare a correct big-integer answer (Python's json is
+/// arbitrary-precision; Rust's default is not). Enabling serde_json's
+/// `arbitrary_precision` feature would leak into every workspace consumer via
+/// feature unification, so instead the harness scans DATASET-CONTROLLED text
+/// (args + expected) and refuses loudly — `InvalidProblem`, a dataset-support
+/// limit, never a silent wrong measurement. Model OUTPUT is deliberately not
+/// scanned: a big-int answer against a 64-bit oracle is simply a WrongAnswer.
+fn has_out_of_range_int(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        // Digit runs INSIDE JSON strings are data delivered to the model
+        // verbatim (think LeetCode's multiply-strings genre: 200-digit
+        // numbers as strings) — only bare number TOKENS go through the lossy
+        // 64-bit parse, so only those are scanned.
+        if in_string {
+            match bytes[i] {
+                b'\\' => i += 2, // skip the escaped char (incl. \")
+                b'"' => {
+                    in_string = false;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i].is_ascii_digit() || (bytes[i] == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            let start = i;
+            if bytes[i] == b'-' {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            // A fraction or exponent makes it a float token — f64 semantics
+            // are shared with Python's parser, so those compare consistently.
+            let is_float = matches!(bytes.get(i), Some(b'.') | Some(b'e') | Some(b'E'));
+            if !is_float {
+                let token = &raw[start..i];
+                let out_of_range = match token.parse::<i128>() {
+                    Ok(v) => v < i64::MIN as i128 || v > u64::MAX as i128,
+                    Err(_) => true, // wider than i128 — certainly out of range
+                };
+                if out_of_range {
+                    return Some(token.to_string());
+                }
+            }
+            // Skip the rest of a float token so its exponent digits aren't
+            // re-scanned as a fresh integer.
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 /// Re-encode a functional test's raw input (newline-separated JSON values, one
 /// per argument — the LiveCodeBench convention) as a single JSON array for the
 /// driver's stdin. A line that is not valid JSON means the problem's oracle is
 /// not interpretable → the caller records `InvalidProblem`, never a guess.
 fn functional_args_json(input: &str) -> Result<String, String> {
+    if let Some(tok) = has_out_of_range_int(input) {
+        return Err(format!(
+            "arg integer {tok} exceeds the harness's 64-bit range (unsupported)"
+        ));
+    }
     let mut args: Vec<serde_json::Value> = Vec::new();
     for (i, line) in input.lines().enumerate() {
         let t = line.trim();
@@ -233,6 +310,18 @@ pub fn grade_problem(
                     Some("functional expected output is not valid JSON".into()),
                 );
             }
+            // An expected value with an integer beyond 64-bit range would be
+            // lossily compared (see has_out_of_range_int) — refuse loudly.
+            if let Some(tok) = has_out_of_range_int(&test.expected) {
+                return receipt(
+                    false,
+                    passed,
+                    Some(FailureKind::InvalidProblem),
+                    Some(format!(
+                        "expected integer {tok} exceeds the harness's 64-bit range (unsupported)"
+                    )),
+                );
+            }
             match functional_args_json(&test.input) {
                 Ok(json) => json,
                 Err(e) => {
@@ -357,6 +446,40 @@ mod tests {
         assert!(!is_python_identifier("2fast"));
         assert!(!is_python_identifier("f(); import os #"));
         assert!(!is_python_identifier("naïve")); // non-ASCII rejected
+    }
+
+    #[test]
+    fn out_of_range_ints_are_detected_not_silently_degraded() {
+        // In range: fine (i64/u64 bounds inclusive).
+        assert!(has_out_of_range_int("[1, 2]\n9223372036854775807").is_none()); // i64::MAX
+        assert!(has_out_of_range_int("18446744073709551615").is_none()); // u64::MAX
+        assert!(has_out_of_range_int("-9223372036854775808").is_none()); // i64::MIN
+        // Out of range: flagged with the offending token.
+        assert_eq!(
+            has_out_of_range_int("[123456789012345678901234567890]").as_deref(),
+            Some("123456789012345678901234567890")
+        );
+        assert!(has_out_of_range_int("18446744073709551616").is_some()); // u64::MAX + 1
+        // Float tokens (fraction/exponent) share f64 semantics with Python —
+        // not flagged, including big exponents and digits inside them.
+        assert!(has_out_of_range_int("1.2345678901234567890123e10").is_none());
+        assert!(has_out_of_range_int("0.99999999999999999999").is_none());
+        // Digit runs INSIDE JSON strings are data, not number tokens — the
+        // multiply-strings problem genre passes 200-digit numbers as strings
+        // and must not be excluded.
+        assert!(has_out_of_range_int("\"123456789012345678901234567890\"").is_none());
+        assert!(has_out_of_range_int("[\"99999999999999999999\", 5]").is_none());
+        // Escaped quote inside a string doesn't end string context.
+        assert!(has_out_of_range_int("\"a\\\"12345678901234567890123\"").is_none());
+        // ...but a bare big token after a string is still caught.
+        assert_eq!(
+            has_out_of_range_int("[\"x\", 123456789012345678901234567890]").as_deref(),
+            Some("123456789012345678901234567890")
+        );
+        // Args path surfaces the error:
+        assert!(functional_args_json("99999999999999999999999\n1")
+            .unwrap_err()
+            .contains("64-bit range"));
     }
 
     #[test]
