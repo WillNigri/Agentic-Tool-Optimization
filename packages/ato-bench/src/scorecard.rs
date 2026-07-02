@@ -185,6 +185,8 @@ mod tests {
             harness: HarnessConfig {
                 system_prompt: None,
                 prompt_wrapper: "{{problem}}".into(),
+                prompt_wrapper_functional: None,
+                functional_driver: None,
                 stop_tokens: vec![],
                 sampling: Sampling::default(),
                 grader: crate::grader::GraderConfig::default(),
