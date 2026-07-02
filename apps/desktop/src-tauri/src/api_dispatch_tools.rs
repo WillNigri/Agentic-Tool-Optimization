@@ -26,17 +26,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Cap param is per-PROVIDER: gpt-5-class models 400 on `max_tokens`
-/// ("Use 'max_completion_tokens' instead"); every other openai-compatible
-/// provider still expects `max_tokens`. Duplicated from the CLI per the
-/// existing CLI/desktop duplication convention.
-fn output_cap_param(provider_slug: &str) -> &'static str {
-    if provider_slug == "openai" {
-        "max_completion_tokens"
-    } else {
-        "max_tokens"
-    }
-}
 
 /// Run a dispatch with a permission-aware tool registry available to
 /// the model. Async mirror of `apps/cli/src/api_dispatch_tools.rs::
@@ -573,7 +562,7 @@ impl Conversation {
                     "messages": messages,
                 });
                 // Cap param is per-provider (gpt-5-class 400s on `max_tokens`).
-                body[output_cap_param(provider.slug)] =
+                body[crate::api_dispatch::output_cap_param(provider.slug)] =
                     serde_json::json!(8192);
                 if !suppress_tools {
                     let oa_tools: Vec<serde_json::Value> = tools

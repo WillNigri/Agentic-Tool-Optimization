@@ -22,6 +22,19 @@ use std::time::Duration;
 
 use crate::encryption;
 
+/// Cap param is per-PROVIDER: gpt-5-class models 400 on `max_tokens`
+/// ("Use 'max_completion_tokens' instead"); every other openai-compatible
+/// provider still expects `max_tokens`. Duplicated from the CLI per the
+/// existing CLI/desktop duplication convention.
+pub(crate) fn output_cap_param(provider_slug: &str) -> &'static str {
+    if provider_slug == "openai" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    }
+}
+
+
 // v2.3.28 Phase 6.x-E — ApiProvider + registry live in the shared
 // `ato-api-providers` crate. Re-exported so the rest of this file
 // (and commands.rs) keep their existing import shape.
@@ -158,11 +171,12 @@ pub async fn dispatch(
         (url, body, false)
     } else {
         let url = format!("{}{}", provider.base_url, provider.path);
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 4096,
         });
+        // Cap param is per-provider (gpt-5-class 400s on `max_tokens`).
+        body[output_cap_param(provider.slug)] = serde_json::json!(4096);
         (url, body, true)
     };
 
