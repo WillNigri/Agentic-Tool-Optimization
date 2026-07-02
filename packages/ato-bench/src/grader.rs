@@ -204,24 +204,53 @@ fn functional_args_json(input: &str) -> Result<String, String> {
 pub struct GraderConfig {
     /// Regex whose first capture group is the code to run.
     pub extraction_regex: String,
+    /// Version tag of `extract_code`'s FALLBACK semantics (the regex string
+    /// above can't see behavior changes in the fallback tiers). v1 = whole
+    /// response when no complete fenced block; v2 adds the unclosed-fence
+    /// recovery. Receipts written before this field existed deserialize as
+    /// v1 — which is how they were actually graded. Any change to the
+    /// fallback behavior bumps this and therefore every harness hash.
+    #[serde(default = "extraction_semantics_v1")]
+    pub extraction_semantics: String,
     pub comparison: ComparisonMode,
     pub limits: ExecLimits,
 }
+
+fn extraction_semantics_v1() -> String {
+    "ato-bench/extract/v1".to_string()
+}
+
+/// The current extraction semantics — what `extract_code` above implements.
+pub const EXTRACTION_SEMANTICS: &str = "ato-bench/extract/v2";
 
 impl Default for GraderConfig {
     fn default() -> Self {
         Self {
             extraction_regex: DEFAULT_EXTRACTION_REGEX.to_string(),
+            extraction_semantics: EXTRACTION_SEMANTICS.to_string(),
             comparison: ComparisonMode::default(),
             limits: ExecLimits::default(),
         }
     }
 }
 
-/// Extract code from a model response. Uses the LAST fenced block matched by the
-/// regex (models often explain, then give the final program). Falls back to the
-/// whole trimmed response when no fence is present — many models return raw code
-/// — so only a genuinely empty response counts as an extraction failure.
+/// Extract code from a model response, in three tiers:
+///
+/// 1. The LAST complete fenced block matched by the regex (models often
+///    explain, then give the final program).
+/// 2. No complete block, but an OPENING fence line exists → everything after
+///    the LAST opening fence. This is the truncated-response recovery: a
+///    response that hit the provider's output cap mid-block has an opening
+///    ```python but no closing fence; the old whole-response fallback made
+///    Python die on the literal fence line — a markdown SyntaxError
+///    mis-classified as a Compile failure of code that was never graded. With
+///    the recovery, an incomplete program still fails, but at its real
+///    truncation point — an honest outcome.
+/// 3. No fence at all → the whole trimmed response (many models return raw
+///    code). Only a genuinely empty response counts as an extraction failure.
+///
+/// These SEMANTICS are part of the measurement: any behavior change here must
+/// bump `GraderConfig::extraction_semantics` (see `extraction_semantics_v2`).
 pub fn extract_code(response: &str, extraction_regex: &str) -> String {
     if let Ok(re) = regex::Regex::new(extraction_regex) {
         if let Some(code) = re
@@ -235,7 +264,41 @@ pub fn extract_code(response: &str, extraction_regex: &str) -> String {
             }
         }
     }
+    // Tier 2: unclosed opening fence → take what follows it.
+    if let Some(after) = after_last_opening_fence(response) {
+        if !after.trim().is_empty() {
+            return after.to_string();
+        }
+    }
     response.trim().to_string()
+}
+
+/// Fence-STATE scan: walk the response line by line, toggling in/out of a
+/// fenced block on every fence line (bare ``` or ```<lang> — a closing fence
+/// is indistinguishable from an opening one by text alone, so state is the
+/// only correct discriminator). Returns the text after the last fence ONLY
+/// when the scan ends INSIDE an unclosed block — i.e. a genuinely truncated
+/// response. A response whose fences all pair up (e.g. a complete ```text
+/// block the extraction regex didn't match) returns None and falls through to
+/// the whole-response tier, exactly as v1 behaved.
+fn after_last_opening_fence(response: &str) -> Option<&str> {
+    let mut open_start: Option<usize> = None;
+    let mut offset = 0;
+    for line in response.split_inclusive('\n') {
+        let t = line.trim();
+        if let Some(tag) = t.strip_prefix("```") {
+            // A fence line is bare ``` or ```<lang>; anything else (e.g. an
+            // inline ```code``` mention mid-sentence) is not a block fence.
+            if tag.is_empty() || tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+                open_start = match open_start {
+                    None => Some(offset + line.len()), // opens a block
+                    Some(_) => None,                   // closes it
+                };
+            }
+        }
+        offset += line.len();
+    }
+    open_start.map(|start| &response[start..])
 }
 
 /// Truncate to at most `max` bytes without splitting a UTF-8 char. stderr from
@@ -484,6 +547,82 @@ mod tests {
     #[test]
     fn empty_response_extracts_empty() {
         assert_eq!(extract_code("   \n  ", DEFAULT_EXTRACTION_REGEX), "");
+    }
+
+    #[test]
+    fn unclosed_fence_recovers_code_after_it() {
+        // The twice-observed truncation shape: reasoning prose, an opening
+        // fence, then code cut off by the provider's output cap — no closing
+        // fence. v1 fell back to the whole response and Python died on the
+        // fence line; v2 grades the code.
+        let resp = "Let me think about this problem.\n\
+                    The approach is dynamic programming.\n\
+                    ```python\n\
+                    n = int(input())\n\
+                    print(n * 2)";
+        assert_eq!(
+            extract_code(resp, DEFAULT_EXTRACTION_REGEX).trim(),
+            "n = int(input())\nprint(n * 2)"
+        );
+    }
+
+    #[test]
+    fn unclosed_fence_after_complete_block_still_prefers_complete_block() {
+        // Tier 1 (last COMPLETE block) wins over a later unclosed fence — the
+        // complete program is the model's last finished answer.
+        let resp = "```python\nprint(1)\n```\nBut wait, maybe:\n```python\nprint(2)  # trunc";
+        assert_eq!(
+            extract_code(resp, DEFAULT_EXTRACTION_REGEX).trim(),
+            "print(1)"
+        );
+    }
+
+    #[test]
+    fn unclosed_fence_with_language_tag_and_prose_before() {
+        let resp = "Reasoning here with ``` inline mention?\nNo — a real fence:\n```py\nx = 1";
+        // The inline mention line ("``` inline mention?") is not a fence
+        // (trailing non-alphanumeric text); the ```py line is.
+        assert_eq!(extract_code(resp, DEFAULT_EXTRACTION_REGEX).trim(), "x = 1");
+    }
+
+    #[test]
+    fn complete_non_python_block_does_not_trigger_recovery() {
+        // codex R2 finding: a CLOSING bare fence must not read as another
+        // "opening". A complete ```text block (unmatched by the extraction
+        // regex) with trailing prose ends OUTSIDE any block → tier 2 stays
+        // out of it and the whole response falls through, exactly like v1 —
+        // never grading just the trailing prose.
+        let resp = "```text\nsome table of numbers\n```\ntrailing commentary";
+        assert_eq!(
+            extract_code(resp, DEFAULT_EXTRACTION_REGEX),
+            resp.trim(),
+            "paired fences → whole-response fallback, not post-fence text"
+        );
+        // Known PRE-EXISTING tier-1 quirk (v1-identical, part of the hashed
+        // extraction_regex contract): the regex pairs the text block's
+        // CLOSING fence with the python block's OPENING fence and captures
+        // the prose between them. Tier 2 never runs when the regex matched.
+        // Documented here so a future regex change is a deliberate,
+        // hash-bumped measurement decision — not an accident.
+        let resp2 = "```text\nnotes\n```\nNow the code:\n```python\nprint(9)";
+        assert_eq!(
+            extract_code(resp2, DEFAULT_EXTRACTION_REGEX).trim(),
+            "Now the code:"
+        );
+        // Without the leading complete block, the truncated tail IS recovered
+        // by the tier-2 state scan.
+        let resp3 = "Now the code:\n```python\nprint(9)";
+        assert_eq!(extract_code(resp3, DEFAULT_EXTRACTION_REGEX).trim(), "print(9)");
+    }
+
+    #[test]
+    fn extraction_semantics_default_v2_legacy_deserializes_v1() {
+        assert_eq!(GraderConfig::default().extraction_semantics, "ato-bench/extract/v2");
+        // A config serialized before the field existed reads back as v1 —
+        // which is how those receipts were actually graded.
+        let legacy = r#"{"extraction_regex":"x","comparison":"trimmed_lines","limits":{"wall_ms":1,"cpu_seconds":1,"stdout_cap":10}}"#;
+        let cfg: GraderConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.extraction_semantics, "ato-bench/extract/v1");
     }
 
     #[test]

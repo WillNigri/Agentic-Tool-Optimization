@@ -136,6 +136,32 @@ pub struct Message {
     pub content: String,
 }
 
+fn parse_dispatch_max_tokens_env(raw: Option<&str>) -> Option<u64> {
+    raw.and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+}
+
+fn inject_dispatch_max_tokens(
+    flavor: &str,
+    body: &mut serde_json::Value,
+    dispatch_max_tokens: Option<u64>,
+) {
+    if let Some(max_tokens) = dispatch_max_tokens {
+        if flavor == "gemini" {
+            body["generationConfig"]["maxOutputTokens"] = serde_json::json!(max_tokens);
+        } else {
+            // anthropic AND openai-ish: these request bodies already carry a
+            // hardcoded `max_tokens` (8192) — OVERRIDE it. Do NOT add
+            // `max_completion_tokens` beside it: OpenAI-compat providers
+            // (minimax/deepseek/qwen) honor only `max_tokens`, so the real
+            // cap would silently stay 8192 while the receipt records the env
+            // value — and real OpenAI treats the two fields as mutually
+            // exclusive (HTTP 400).
+            body["max_tokens"] = serde_json::json!(max_tokens);
+        }
+    }
+}
+
 pub fn dispatch(
     provider: &ApiProvider,
     prompt: &str,
@@ -201,6 +227,17 @@ pub fn dispatch_with_history(
         .ok()
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|t| t.is_finite());
+    // v2.18.x — optional output-token cap for reproducible benchmarking.
+    // Honored via the ATO_DISPATCH_MAX_TOKENS env var so no dispatch signature
+    // changes ripple through the CLI's four dispatch entry points. `ato bench`
+    // sets it ONLY on the child `ato dispatch` process it spawns; unset = the
+    // provider default (behaviour unchanged). Caveat: if a user `export`s it in
+    // their shell it applies to every subsequent dispatch in that shell — that
+    // is an explicit operator choice, not a default. Injected per provider
+    // schema below (gemini's generationConfig.maxOutputTokens; everyone else
+    // overrides the request's existing top-level `max_tokens`).
+    let dispatch_max_tokens =
+        parse_dispatch_max_tokens_env(std::env::var("ATO_DISPATCH_MAX_TOKENS").ok().as_deref());
 
     let (url, body, use_bearer_auth, use_x_api_key) = if provider.flavor == "gemini" {
         let path = provider.path.replace("{model}", &model);
@@ -235,6 +272,7 @@ pub fn dispatch_with_history(
         if let Some(t) = sampling_temperature {
             body["generationConfig"]["temperature"] = serde_json::json!(t);
         }
+        inject_dispatch_max_tokens(provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, false, false)
     } else if provider.flavor == "anthropic" {
         // Anthropic Messages API. Same {role, content} shape as
@@ -255,6 +293,7 @@ pub fn dispatch_with_history(
         if let Some(t) = sampling_temperature {
             body["temperature"] = serde_json::json!(t);
         }
+        inject_dispatch_max_tokens(provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, false, true)
     } else {
         let url = format!("{}{}", provider.base_url, provider.path);
@@ -278,6 +317,7 @@ pub fn dispatch_with_history(
         if let Some(t) = sampling_temperature {
             body["temperature"] = serde_json::json!(t);
         }
+        inject_dispatch_max_tokens(provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, true, false)
     };
 
@@ -1289,5 +1329,65 @@ mod gemini_parse_tests {
             Some("actual answer"),
             "response must be the non-empty text part"
         );
+    }
+}
+
+#[cfg(test)]
+mod dispatch_max_tokens_tests {
+    use super::{inject_dispatch_max_tokens, parse_dispatch_max_tokens_env};
+    use serde_json::json;
+
+    #[test]
+    fn parses_positive_u64_env_values_only() {
+        assert_eq!(parse_dispatch_max_tokens_env(None), None);
+        assert_eq!(parse_dispatch_max_tokens_env(Some("")), None);
+        assert_eq!(parse_dispatch_max_tokens_env(Some("   ")), None);
+        assert_eq!(parse_dispatch_max_tokens_env(Some("0")), None);
+        assert_eq!(parse_dispatch_max_tokens_env(Some("-1")), None);
+        assert_eq!(parse_dispatch_max_tokens_env(Some("abc")), None);
+        assert_eq!(parse_dispatch_max_tokens_env(Some(" 4096 ")), Some(4096));
+    }
+
+    #[test]
+    fn injects_gemini_max_output_tokens() {
+        let mut body = json!({
+            "generationConfig": { "maxOutputTokens": 16384 }
+        });
+        inject_dispatch_max_tokens("gemini", &mut body, Some(2048));
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], json!(2048));
+    }
+
+    #[test]
+    fn injects_anthropic_max_tokens_override() {
+        let mut body = json!({
+            "max_tokens": 8192
+        });
+        inject_dispatch_max_tokens("anthropic", &mut body, Some(1024));
+        assert_eq!(body["max_tokens"], json!(1024));
+    }
+
+    #[test]
+    fn openaiish_overrides_hardcoded_max_tokens_never_adds_a_second_field() {
+        // War-room F3: compat providers (minimax/deepseek/qwen) honor only
+        // `max_tokens` — adding `max_completion_tokens` beside the hardcoded
+        // 8192 left the REAL cap at 8192 while the hashed receipt recorded
+        // the env value; and real OpenAI 400s when both fields are present.
+        let mut body = json!({
+            "max_tokens": 8192
+        });
+        inject_dispatch_max_tokens("openai", &mut body, Some(512));
+        assert_eq!(body["max_tokens"], json!(512));
+        assert!(body.get("max_completion_tokens").is_none());
+    }
+
+    #[test]
+    fn leaves_body_unchanged_when_env_unset() {
+        let mut body = json!({
+            "generationConfig": { "maxOutputTokens": 16384 },
+            "max_tokens": 8192
+        });
+        let before = body.clone();
+        inject_dispatch_max_tokens("gemini", &mut body, None);
+        assert_eq!(body, before);
     }
 }
