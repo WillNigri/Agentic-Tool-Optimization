@@ -34,6 +34,12 @@ Python 3 program that reads ALL input from standard input and writes the answer 
 Do not define a function to be called externally — read from stdin and print to stdout. Respond with \
 ONLY the program inside a single ```python code block.\n\nProblem:\n{{problem}}";
 
+const PROMPT_WRAPPER_FUNCTIONAL: &str = "You are solving a competitive programming problem. \
+Complete the starter code below: implement the method inside `class Solution` and RETURN the answer \
+from it. Do NOT read from stdin and do NOT print — the harness calls your method directly. Respond \
+with ONLY the complete class inside a single ```python code block.\n\nProblem:\n{{problem}}\n\n\
+Starter code:\n```python\n{{starter_code}}\n```";
+
 #[derive(Args, Debug)]
 pub struct BenchArgs {
     #[command(subcommand)]
@@ -101,6 +107,11 @@ pub struct RunArgs {
     /// cutoffs` lists it).
     #[arg(long = "model-cutoff", value_name = "MODEL=DATE")]
     model_cutoffs: Vec<String>,
+
+    /// Import only stdin/stdout problems, excluding functional/call-based ones
+    /// (the pre-functional-harness behavior; exclusions are counted).
+    #[arg(long, default_value_t = false)]
+    stdin_only: bool,
 }
 
 /// The JSON receipt `ato dispatch` prints to stdout.
@@ -234,11 +245,19 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         .with_context(|| format!("read {}", args.dataset_file.display()))?;
     let content_sha = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
 
-    // 2. Import (faithful; technical stdin-only filter with transparent counts).
-    let imported = import_lcb_jsonl(&bytes, &LcbImportOptions::default());
+    // 2. Import (faithful; optional technical stdin-only filter, counts always
+    // transparent).
+    let imported = import_lcb_jsonl(
+        &bytes,
+        &LcbImportOptions {
+            stdin_only: args.stdin_only,
+        },
+    );
     eprintln!(
-        "Imported {} problems ({} functional excluded, {} decode errors) from {} records",
+        "Imported {} problems ({} functional + {} stdin; {} functional excluded, {} decode errors) from {} records",
         imported.problems.len(),
+        imported.imported_functional,
+        imported.imported_stdin,
         imported.excluded_functional,
         imported.decode_errors.len(),
         imported.total_records
@@ -291,9 +310,17 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         }
     }
 
+    // Functional fields are set ONLY when functional problems actually run, so
+    // stdin-only runs keep their pre-functional harness hash (the fields are
+    // skip_serialized when None).
+    let any_functional = problems.iter().any(|p| p.is_functional());
     let harness = HarnessConfig {
         system_prompt: None,
         prompt_wrapper: PROMPT_WRAPPER.to_string(),
+        prompt_wrapper_functional: any_functional
+            .then(|| PROMPT_WRAPPER_FUNCTIONAL.to_string()),
+        functional_driver: any_functional
+            .then(|| ato_bench::FUNCTIONAL_DRIVER_VERSION.to_string()),
         stop_tokens: Vec::new(),
         sampling: Sampling {
             temperature: args.temperature,
@@ -348,7 +375,16 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         let mut receipts = Vec::with_capacity(problems.len());
         let mut totals = DispatchTotals::default();
         for (i, problem) in problems.iter().enumerate() {
-            let prompt = PROMPT_WRAPPER.replace("{{problem}}", &problem.prompt);
+            let prompt = if problem.is_functional() {
+                PROMPT_WRAPPER_FUNCTIONAL
+                    .replace("{{problem}}", &problem.prompt)
+                    .replace(
+                        "{{starter_code}}",
+                        problem.starter_code.as_deref().unwrap_or(""),
+                    )
+            } else {
+                PROMPT_WRAPPER.replace("{{problem}}", &problem.prompt)
+            };
             let wr_id = uuid::Uuid::new_v4().to_string();
             let (response, revision) = match dispatch_one(
                 &exe,
