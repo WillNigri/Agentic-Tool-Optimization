@@ -173,6 +173,10 @@ enum Commands {
     /// YOUR key-available models with a verifiable code-exec grader + reproducible
     /// scorecard. FREE (run your own tests).
     Bench(commands::bench::BenchArgs),
+    /// Open-box router — recommend the best key-available model from YOUR local
+    /// bench evidence, with the full transparent WHY. Advisory only (FREE);
+    /// auto-apply / continuous routing are Pro.
+    Route(commands::route::RouteArgs),
     /// Cloud trace management — backfill local traces to cloud.
     Traces(commands::traces::TracesArgs),
     /// Inspect recent dispatches (executions of an agent / runtime)
@@ -1555,6 +1559,10 @@ fn main() -> Result<()> {
         }
         Commands::Bench(args) => {
             commands::bench::run(args, &db_path.to_string_lossy())?;
+            return Ok(());
+        }
+        Commands::Route(args) => {
+            commands::route::run(args, &db_path.to_string_lossy())?;
             return Ok(());
         }
         Commands::Dispatches { sub } => match sub {

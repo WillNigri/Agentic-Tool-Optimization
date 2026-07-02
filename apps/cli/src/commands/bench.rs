@@ -122,6 +122,11 @@ pub struct RunArgs {
     /// (the pre-functional-harness behavior; exclusions are counted).
     #[arg(long, default_value_t = false)]
     stdin_only: bool,
+
+    /// Skip saving scorecards to the local receipt store
+    /// (~/.ato/bench/receipts) that `ato route` reads as evidence.
+    #[arg(long, default_value_t = false)]
+    no_save: bool,
 }
 
 /// The JSON receipt `ato dispatch` prints to stdout.
@@ -458,9 +463,24 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             harness: harness.clone(),
             env: env.clone(),
             model_cutoff: cutoff_info.clone(),
+            // Run accounting for `ato route` cost/latency tie-breaking. NOT
+            // part of any hash — run metadata, not measurement.
+            totals: Some(ato_bench::RunTotals {
+                cost_usd: totals.cost_usd,
+                dispatch_ms: totals.dispatch_ms,
+                tokens_in: totals.tokens_in,
+                tokens_out: totals.tokens_out,
+                dispatch_errors: totals.dispatch_errors,
+            }),
             receipts,
         };
         print_scorecard(&sc, &totals);
+        if !args.no_save {
+            match save_receipt(&sc) {
+                Ok(path) => eprintln!("Receipt saved to {} (evidence for `ato route`)", path.display()),
+                Err(e) => eprintln!("warning: could not save receipt to the local store: {e}"),
+            }
+        }
         scorecards.push(sc);
     }
 
@@ -606,6 +626,39 @@ fn print_scorecard(sc: &Scorecard, totals: &DispatchTotals) {
     println!("env_hash:     {}", sc.env_hash());
     println!("re-run reproduces iff these hashes match and the CI overlaps.");
     println!("────────────────────────────────────");
+}
+
+/// Save one scorecard to the local receipt store `ato route` reads:
+/// ~/.ato/bench/receipts/<utc-stamp>-<model>-<dataset_hash8>.json. Plain,
+/// user-deletable JSON — the evidence store is transparent files, not a DB.
+fn save_receipt(sc: &Scorecard) -> Result<std::path::PathBuf> {
+    let store = crate::commands::route::default_receipt_store()
+        .ok_or_else(|| anyhow!("cannot resolve home directory"))?;
+    std::fs::create_dir_all(&store).with_context(|| format!("create {}", store.display()))?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let slug = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
+            .collect()
+    };
+    // Provider is part of the name (two providers can serve the same model
+    // id), and an existing path gets a numeric suffix instead of a silent
+    // overwrite — losing evidence would change routing outcomes invisibly.
+    let base = format!(
+        "{stamp}-{}-{}-{}",
+        slug(&sc.provider),
+        slug(&sc.model),
+        sc.dataset_hash().chars().take(8).collect::<String>()
+    );
+    let mut path = store.join(format!("{base}.json"));
+    let mut counter = 2;
+    while path.exists() {
+        path = store.join(format!("{base}-{counter}.json"));
+        counter += 1;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(sc)?)
+        .with_context(|| format!("write {}", path.display()))?;
+    Ok(path)
 }
 
 fn http_get(url: &str) -> Result<Vec<u8>> {
