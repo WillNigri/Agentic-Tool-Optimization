@@ -71,15 +71,15 @@ struct LcbTest {
 /// Options for the import transform.
 #[derive(Debug, Clone)]
 pub struct LcbImportOptions {
-    /// Keep only problems whose tests are all stdin/stdout (what our grader can
-    /// verify today). Functional/call-based problems need a call harness that is
-    /// a later slice; when true they are excluded and counted. Default true.
+    /// When true, keep only stdin/stdout problems. Functional/call-based
+    /// problems are excluded and counted. Default false now that the harness
+    /// can grade functional problems too.
     pub stdin_only: bool,
 }
 
 impl Default for LcbImportOptions {
     fn default() -> Self {
-        Self { stdin_only: true }
+        Self { stdin_only: false }
     }
 }
 
@@ -89,6 +89,8 @@ impl Default for LcbImportOptions {
 pub struct LcbImportResult {
     pub problems: Vec<Problem>,
     pub total_records: usize,
+    pub imported_functional: usize,
+    pub imported_stdin: usize,
     /// Functional/call-based problems skipped because the grader can't run them.
     pub excluded_functional: usize,
     /// (question_id-or-marker, reason) for records that failed to parse/decode.
@@ -233,6 +235,22 @@ fn decode_tests(field: &str) -> Result<Vec<LcbTest>, ImportError> {
     serde_json::from_str(&json).map_err(|e| ImportError::Json(e.to_string()))
 }
 
+fn parse_func_name(metadata: &str) -> Result<Option<String>, ImportError> {
+    let metadata = metadata.trim();
+    if metadata.is_empty() {
+        return Ok(None);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(metadata).map_err(|e| ImportError::Json(format!("metadata: {e}")))?;
+    let func_name = value
+        .get("func_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    Ok(func_name)
+}
+
 /// Transform one raw record into a `Problem`, or `None` if it is excluded by a
 /// technical filter (functional problem while `stdin_only`).
 fn record_to_problem(
@@ -241,15 +259,21 @@ fn record_to_problem(
 ) -> Result<Option<Problem>, ImportError> {
     let mut tests = decode_tests(&rec.public_test_cases)?;
     tests.extend(decode_tests(&rec.private_test_cases)?);
+    let func_name = parse_func_name(&rec.metadata)?;
 
     // A problem is functional/call-based if it ships starter code or any test is
-    // tagged functional — our stdin/stdout grader can't verify those yet.
+    // tagged functional.
     let functional = !rec.starter_code.trim().is_empty()
         || tests
             .iter()
             .any(|t| t.testtype.eq_ignore_ascii_case("functional"));
     if functional && opts.stdin_only {
         return Ok(None);
+    }
+    if functional && func_name.is_none() {
+        return Err(ImportError::Json(
+            "functional record metadata missing parseable func_name".into(),
+        ));
     }
 
     let cases = tests
@@ -280,9 +304,8 @@ fn record_to_problem(
         // e.g. "2023-08-21T00:00:00" — the contamination classifier reads the
         // date prefix. This is DATA, not a default filter.
         release_date: Some(rec.contest_date.clone()),
-        // Populated by the functional import path (same unit, importer slice).
-        func_name: None,
-        starter_code: None,
+        func_name: func_name.clone(),
+        starter_code: functional.then(|| rec.starter_code.clone()),
         metadata,
     }))
 }
@@ -306,7 +329,14 @@ pub fn import_lcb_jsonl(bytes: &[u8], opts: &LcbImportOptions) -> LcbImportResul
             }
         };
         match record_to_problem(&rec, opts) {
-            Ok(Some(p)) => result.problems.push(p),
+            Ok(Some(p)) => {
+                if p.is_functional() {
+                    result.imported_functional += 1;
+                } else {
+                    result.imported_stdin += 1;
+                }
+                result.problems.push(p);
+            }
             Ok(None) => result.excluded_functional += 1,
             Err(e) => result.decode_errors.push((rec.question_id, e.to_string())),
         }
@@ -387,9 +417,13 @@ mod tests {
             difficulty: "easy".into(),
             public_test_cases: r#"[{"input":"x","output":"y","testtype":"functional"}]"#.into(),
             private_test_cases: String::new(),
-            metadata: "{}".into(),
+            metadata: r#"{"func_name":"solve"}"#.into(),
         };
-        let out = record_to_problem(&functional, &LcbImportOptions::default()).unwrap();
+        let out = record_to_problem(
+            &functional,
+            &LcbImportOptions { stdin_only: true },
+        )
+        .unwrap();
         assert!(
             out.is_none(),
             "functional problem excluded under stdin_only"
@@ -429,6 +463,65 @@ mod tests {
             p.metadata.get("platform").map(String::as_str),
             Some("codeforces")
         );
+        assert_eq!(p.func_name, None);
+        assert_eq!(p.starter_code, None);
+    }
+
+    #[test]
+    fn functional_record_imports_with_func_name_and_starter_code() {
+        let rec = LcbRecord {
+            question_title: "sum".into(),
+            question_content: "return the sum".into(),
+            platform: "leetcode".into(),
+            question_id: "func-1".into(),
+            contest_id: "c1".into(),
+            contest_date: "2024-09-15T00:00:00".into(),
+            starter_code: "class Solution:\n    def addTwo(self, a, b):\n        pass\n".into(),
+            difficulty: "easy".into(),
+            public_test_cases:
+                r#"[{"input":"1\n2","output":"3","testtype":"functional"}]"#.into(),
+            private_test_cases: encode_private(
+                r#"[{"input":"[10, 20]\n30","output":"60","testtype":"functional"}]"#,
+            ),
+            metadata: r#"{"func_name":"addTwo"}"#.into(),
+        };
+        let p = record_to_problem(&rec, &LcbImportOptions::default())
+            .unwrap()
+            .unwrap();
+        assert!(p.is_functional());
+        assert_eq!(p.func_name.as_deref(), Some("addTwo"));
+        assert_eq!(p.starter_code.as_deref(), Some(rec.starter_code.as_str()));
+        assert_eq!(p.tests.len(), 2);
+        assert_eq!(p.tests[1].input, "[10, 20]\n30");
+        assert_eq!(p.tests[1].expected, "60");
+    }
+
+    #[test]
+    fn functional_record_missing_func_name_is_decode_error() {
+        let good = r#"{"question_content":"return sum","question_id":"func-bad","contest_date":"2024-01-01T00:00:00","starter_code":"class Solution:\n    def add(self, a, b):\n        pass\n","public_test_cases":"[{\"input\":\"1\\n2\",\"output\":\"3\",\"testtype\":\"functional\"}]","metadata":"{}"}"#;
+        let out = import_lcb_jsonl(good.as_bytes(), &LcbImportOptions::default());
+        assert_eq!(out.total_records, 1);
+        assert_eq!(out.problems.len(), 0);
+        assert_eq!(out.decode_errors.len(), 1);
+        assert_eq!(out.decode_errors[0].0, "func-bad");
+        assert!(
+            out.decode_errors[0]
+                .1
+                .contains("metadata missing parseable func_name")
+        );
+    }
+
+    #[test]
+    fn import_result_counts_functional_and_stdin_separately() {
+        let stdin = r#"{"question_content":"c","question_id":"g1","contest_date":"2024-01-01T00:00:00","public_test_cases":"[{\"input\":\"a\",\"output\":\"b\",\"testtype\":\"stdin\"}]"}"#;
+        let functional = r#"{"question_content":"f","question_id":"f1","contest_date":"2024-01-02T00:00:00","starter_code":"class Solution:\n    def add(self, a, b):\n        pass\n","public_test_cases":"[{\"input\":\"1\\n2\",\"output\":\"3\",\"testtype\":\"functional\"}]","metadata":"{\"func_name\":\"add\"}"}"#;
+        let blob = format!("{stdin}\n{functional}\n");
+        let out = import_lcb_jsonl(blob.as_bytes(), &LcbImportOptions::default());
+        assert_eq!(out.total_records, 2);
+        assert_eq!(out.problems.len(), 2);
+        assert_eq!(out.imported_stdin, 1);
+        assert_eq!(out.imported_functional, 1);
+        assert_eq!(out.excluded_functional, 0);
     }
 
     #[test]
@@ -460,6 +553,22 @@ mod tests {
         let out = import_lcb_jsonl(blob.as_bytes(), &LcbImportOptions::default());
         assert_eq!(out.total_records, 2); // blank line skipped
         assert_eq!(out.problems.len(), 1);
+        assert_eq!(out.imported_stdin, 1);
+        assert_eq!(out.imported_functional, 0);
         assert_eq!(out.decode_errors.len(), 1);
+    }
+
+    #[test]
+    fn stdin_only_mode_excludes_and_counts_functional_records() {
+        let stdin = r#"{"question_content":"c","question_id":"g1","contest_date":"2024-01-01T00:00:00","public_test_cases":"[{\"input\":\"a\",\"output\":\"b\",\"testtype\":\"stdin\"}]"}"#;
+        let functional = r#"{"question_content":"f","question_id":"f1","contest_date":"2024-01-02T00:00:00","starter_code":"class Solution:\n    def add(self, a, b):\n        pass\n","public_test_cases":"[{\"input\":\"1\\n2\",\"output\":\"3\",\"testtype\":\"functional\"}]","metadata":"{\"func_name\":\"add\"}"}"#;
+        let blob = format!("{stdin}\n{functional}\n");
+        let out = import_lcb_jsonl(blob.as_bytes(), &LcbImportOptions { stdin_only: true });
+        assert_eq!(out.total_records, 2);
+        assert_eq!(out.problems.len(), 1);
+        assert_eq!(out.imported_stdin, 1);
+        assert_eq!(out.imported_functional, 0);
+        assert_eq!(out.excluded_functional, 1);
+        assert_eq!(out.decode_errors.len(), 0);
     }
 }

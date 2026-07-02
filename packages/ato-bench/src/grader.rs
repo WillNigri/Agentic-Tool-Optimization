@@ -24,6 +24,57 @@ pub const DEFAULT_EXTRACTION_REGEX: &str = r"(?s)```(?:python|py)?\s*?\n(.*?)```
 
 const STDERR_EXCERPT_CAP: usize = 2_000;
 
+/// Version tag for the functional driver + preamble below. Recorded on the
+/// harness config (and therefore in its hash) whenever functional problems are
+/// graded. ANY edit to `FUNCTIONAL_PREAMBLE` or `FUNCTIONAL_DRIVER_TEMPLATE`
+/// changes the measurement and MUST bump this tag — the
+/// `driver_text_is_pinned_to_version` test enforces that.
+pub const FUNCTIONAL_DRIVER_VERSION: &str = "ato-bench/functional-driver/v1";
+
+/// Import preamble prepended to functional programs, mirroring the standard
+/// LiveCodeBench harness convention so a missing `from typing import List`
+/// (LeetCode starter stubs assume it) doesn't count against the model.
+/// `import json, sys` comes LAST so no wildcard import can shadow them.
+const FUNCTIONAL_PREAMBLE: &str = "import math\nfrom typing import *\nfrom collections import *\nfrom itertools import *\nfrom functools import *\nfrom heapq import *\nfrom bisect import *\nimport json, sys\n";
+
+/// Driver appended after the model's code: reads ONE JSON array of arguments
+/// from stdin, invokes `Solution().<func_name>(*args)`, prints the JSON-encoded
+/// return value. `{{func_name}}` is substituted with a VALIDATED Python
+/// identifier (see [`is_python_identifier`]).
+const FUNCTIONAL_DRIVER_TEMPLATE: &str = "\n\ndef _ato_bench_main():\n    _args = json.loads(sys.stdin.read())\n    _result = Solution().{{func_name}}(*_args)\n    print(json.dumps(_result))\n\n_ato_bench_main()\n";
+
+/// Strict ASCII Python-identifier check for `func_name` before it is spliced
+/// into the driver source. The dataset is pinned-but-downloaded data; a
+/// non-identifier func_name is a malformed problem (and would otherwise be a
+/// source-injection vector into the driver, sandboxed or not).
+fn is_python_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Re-encode a functional test's raw input (newline-separated JSON values, one
+/// per argument — the LiveCodeBench convention) as a single JSON array for the
+/// driver's stdin. A line that is not valid JSON means the problem's oracle is
+/// not interpretable → the caller records `InvalidProblem`, never a guess.
+fn functional_args_json(input: &str) -> Result<String, String> {
+    let mut args: Vec<serde_json::Value> = Vec::new();
+    for (i, line) in input.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<serde_json::Value>(t) {
+            Ok(v) => args.push(v),
+            Err(e) => return Err(format!("arg line {} is not valid JSON: {e}", i + 1)),
+        }
+    }
+    serde_json::to_string(&serde_json::Value::Array(args)).map_err(|e| e.to_string())
+}
+
 /// The grader knobs that affect the score. Embedded in `HarnessConfig` and
 /// hashed, so two scorecards are only comparable when these match.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,9 +194,45 @@ pub fn grade_problem(
         );
     }
 
+    // Functional problems run through the driver harness: preamble + model
+    // code + a driver that reads a JSON array of args from stdin and prints
+    // the JSON-encoded return value. Output is compared as JSON VALUES.
+    let (program, comparison) = if problem.is_functional() {
+        let func_name = problem.func_name.as_deref().unwrap_or_default();
+        if !is_python_identifier(func_name) {
+            // Malformed dataset entry — and, unvalidated, a source-injection
+            // vector into the driver.
+            return receipt(
+                false,
+                0,
+                Some(FailureKind::InvalidProblem),
+                Some(format!("func_name {func_name:?} is not a Python identifier")),
+            );
+        }
+        let driver = FUNCTIONAL_DRIVER_TEMPLATE.replace("{{func_name}}", func_name);
+        (
+            format!("{FUNCTIONAL_PREAMBLE}\n{code}\n{driver}"),
+            crate::problem::ComparisonMode::Json,
+        )
+    } else {
+        (code, cfg.comparison)
+    };
+
     let mut passed = 0usize;
     for test in &problem.tests {
-        match sandbox.run(&code, &test.input, problem.language, &cfg.limits) {
+        let stdin_payload = if problem.is_functional() {
+            match functional_args_json(&test.input) {
+                Ok(json) => json,
+                Err(e) => {
+                    // The test's arguments aren't interpretable — dataset
+                    // defect, not a model outcome.
+                    return receipt(false, passed, Some(FailureKind::InvalidProblem), Some(e));
+                }
+            }
+        } else {
+            test.input.clone()
+        };
+        match sandbox.run(&program, &stdin_payload, problem.language, &cfg.limits) {
             Ok(out) => {
                 if out.timed_out {
                     return receipt(
@@ -177,7 +264,7 @@ pub fn grade_problem(
                         Some("stdout exceeded capture cap; output too large to verify".into()),
                     );
                 }
-                if !cfg.comparison.matches(&out.stdout, &test.expected) {
+                if !comparison.matches(&out.stdout, &test.expected) {
                     let detail = format!(
                         "expected {:?}, got {:?}",
                         truncate(&test.expected, 200),
@@ -231,6 +318,50 @@ mod tests {
     #[test]
     fn empty_response_extracts_empty() {
         assert_eq!(extract_code("   \n  ", DEFAULT_EXTRACTION_REGEX), "");
+    }
+
+    #[test]
+    fn driver_text_is_pinned_to_version() {
+        // Editing the preamble or driver template changes the measurement, so
+        // it must come with a FUNCTIONAL_DRIVER_VERSION bump. If this test
+        // fails: bump the version AND update this pinned hash together.
+        let pinned = crate::receipt::stable_hash(&(
+            FUNCTIONAL_DRIVER_VERSION,
+            FUNCTIONAL_PREAMBLE,
+            FUNCTIONAL_DRIVER_TEMPLATE,
+        ));
+        assert_eq!(
+            pinned,
+            "a0bb248551a1b75839193832450ad82519c5e7005ffb65e0944fb7f3a0209b22",
+            "driver/preamble text changed — bump FUNCTIONAL_DRIVER_VERSION and re-pin"
+        );
+    }
+
+    #[test]
+    fn python_identifier_validation_is_strict() {
+        assert!(is_python_identifier("countSeniors"));
+        assert!(is_python_identifier("_f2"));
+        assert!(!is_python_identifier(""));
+        assert!(!is_python_identifier("2fast"));
+        assert!(!is_python_identifier("f(); import os #"));
+        assert!(!is_python_identifier("naïve")); // non-ASCII rejected
+    }
+
+    #[test]
+    fn functional_args_reencode_as_one_json_array() {
+        // The real LCB multi-arg convention: one JSON value per line.
+        assert_eq!(
+            functional_args_json("[12, 9]\n1").unwrap(),
+            "[[12,9],1]"
+        );
+        assert_eq!(
+            functional_args_json("\"leetscode\"\n[\"leet\", \"code\"]").unwrap(),
+            "[\"leetscode\",[\"leet\",\"code\"]]"
+        );
+        // Blank lines are skipped, not empty args.
+        assert_eq!(functional_args_json("1\n\n2\n").unwrap(), "[1,2]");
+        // Non-JSON arg line is an error (→ InvalidProblem upstream).
+        assert!(functional_args_json("[1,2]\nnot json").is_err());
     }
 
     #[test]

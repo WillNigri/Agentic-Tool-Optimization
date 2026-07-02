@@ -32,7 +32,10 @@ pub mod scorecard;
 pub mod stats;
 
 pub use cutoffs::{all_cutoffs, cutoff_for_model, CutoffEntry, CutoffKind};
-pub use grader::{extract_code, grade_problem, GraderConfig, DEFAULT_EXTRACTION_REGEX};
+pub use grader::{
+    extract_code, grade_problem, GraderConfig, DEFAULT_EXTRACTION_REGEX,
+    FUNCTIONAL_DRIVER_VERSION,
+};
 pub use lcb::{import_lcb_jsonl, ImportError, LcbImportOptions, LcbImportResult, LcbRecord};
 pub use problem::{ComparisonMode, Language, Problem, TestCase};
 pub use receipt::{
