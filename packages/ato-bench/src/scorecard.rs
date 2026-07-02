@@ -14,9 +14,18 @@ use crate::receipt::{ContaminationFlag, DatasetSnapshot, ExecEnv, HarnessConfig,
 use crate::stats::{wilson_interval, WilsonInterval};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunTotals {
+    pub cost_usd: f64,
+    pub dispatch_ms: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub dispatch_errors: usize,
+}
+
 /// One model's results over one pinned dataset, with the full reproducibility
 /// receipt attached.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scorecard {
     pub model: String,
     pub provider: String,
@@ -35,6 +44,13 @@ pub struct Scorecard {
     /// subsets — the field makes that visible instead of hash-breaking it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_cutoff: Option<ModelCutoffInfo>,
+    /// Run accounting (cost/latency/tokens) for `ato route`'s tie-breaking.
+    /// Deliberately OUTSIDE all hashes: what a run cost is metadata about the
+    /// run, not part of the measurement's identity — two runs with equal
+    /// hashes and different spend are still the same benchmark. `None` on
+    /// receipts written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals: Option<RunTotals>,
     pub receipts: Vec<TaskReceipt>,
 }
 
@@ -198,6 +214,7 @@ mod tests {
                 runtime_version: "Python 3.14.2".into(),
             },
             model_cutoff: None,
+            totals: None,
             receipts,
         }
     }
@@ -243,14 +260,17 @@ mod tests {
     }
 
     #[test]
-    fn scorecard_without_cutoff_field_still_deserializes() {
-        // Receipts written by pre-cutoff-registry binaries lack `model_cutoff`;
-        // they must keep loading (as None) — receipts are durable artifacts.
+    fn scorecard_back_compat_fields_still_deserialize() {
+        // Receipts written by pre-cutoff-registry binaries lack `model_cutoff`,
+        // and pre-route binaries also lack `totals`; they must keep loading
+        // (as None) — receipts are durable artifacts.
         let sc = scorecard(vec![receipt("a", true, ContaminationFlag::Clean)]);
         let mut json = serde_json::to_value(&sc).unwrap();
         json.as_object_mut().unwrap().remove("model_cutoff");
+        json.as_object_mut().unwrap().remove("totals");
         let back: Scorecard = serde_json::from_value(json).unwrap();
         assert!(back.model_cutoff.is_none());
+        assert!(back.totals.is_none());
 
         let with = Scorecard {
             model_cutoff: Some(ModelCutoffInfo {
@@ -259,10 +279,18 @@ mod tests {
                 source: "https://example.test/models".into(),
                 origin: CutoffOrigin::Registry,
             }),
+            totals: Some(RunTotals {
+                cost_usd: 0.42,
+                dispatch_ms: 1200,
+                tokens_in: 100,
+                tokens_out: 200,
+                dispatch_errors: 1,
+            }),
             ..sc
         };
         let round: Scorecard =
             serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
         assert_eq!(round.model_cutoff, with.model_cutoff);
+        assert_eq!(round.totals, with.totals);
     }
 }
