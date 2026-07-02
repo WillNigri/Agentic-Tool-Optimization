@@ -304,7 +304,12 @@ fn record_to_problem(
         // e.g. "2023-08-21T00:00:00" — the contamination classifier reads the
         // date prefix. This is DATA, not a default filter.
         release_date: Some(rec.contest_date.clone()),
-        func_name: func_name.clone(),
+        // Gated on the SAME `functional` predicate that drives the
+        // --stdin-only exclusion, so the emitted Problem's is_functional()
+        // can never disagree with the filter's notion (a metadata func_name
+        // on an otherwise-stdin record must not smuggle a functional problem
+        // into a stdin-only run and flip its harness hash).
+        func_name: if functional { func_name.clone() } else { None },
         starter_code: functional.then(|| rec.starter_code.clone()),
         metadata,
     }))
@@ -494,6 +499,34 @@ mod tests {
         assert_eq!(p.tests.len(), 2);
         assert_eq!(p.tests[1].input, "[10, 20]\n30");
         assert_eq!(p.tests[1].expected, "60");
+    }
+
+    #[test]
+    fn stdin_record_with_metadata_func_name_stays_stdin() {
+        // War-room F3: a record whose tests are stdin (no starter code, no
+        // functional testtype) must import as a STDIN problem even if its
+        // metadata carries a func_name — otherwise it would smuggle a
+        // functional problem past --stdin-only and flip the run's harness
+        // hash fields.
+        let rec = LcbRecord {
+            question_title: "t".into(),
+            question_content: "read and print".into(),
+            platform: "codeforces".into(),
+            question_id: "sneaky-1".into(),
+            contest_id: String::new(),
+            contest_date: "2024-01-01T00:00:00".into(),
+            starter_code: String::new(),
+            difficulty: "easy".into(),
+            public_test_cases: r#"[{"input":"a\n","output":"b\n","testtype":"stdin"}]"#.into(),
+            private_test_cases: String::new(),
+            metadata: r#"{"func_name":"smuggled"}"#.into(),
+        };
+        let p = record_to_problem(&rec, &LcbImportOptions { stdin_only: true })
+            .unwrap()
+            .expect("stdin record imports under stdin_only");
+        assert!(!p.is_functional());
+        assert_eq!(p.func_name, None);
+        assert_eq!(p.starter_code, None);
     }
 
     #[test]

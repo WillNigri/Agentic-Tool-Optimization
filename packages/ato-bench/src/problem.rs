@@ -136,9 +136,51 @@ impl ComparisonMode {
 fn json_matches(actual: &str, expected: &str) -> bool {
     match serde_json::from_str::<serde_json::Value>(expected.trim()) {
         Ok(exp) => serde_json::from_str::<serde_json::Value>(actual.trim())
-            .map(|act| act == exp)
+            .map(|act| json_value_eq(&act, &exp))
             .unwrap_or(false),
         Err(_) => normalize_lines(actual) == normalize_lines(expected),
+    }
+}
+
+/// Recursive JSON value equality with Python's numeric semantics: `5 == 5.0`
+/// is true there (the official LCB harness compares values in Python), while
+/// serde_json's `Number` equality is variant-strict and would fail a model
+/// that computed `10/2`. Ints and floats coerce through f64 ONLY when the
+/// integer is exactly representable (|v| ≤ 2^53) — beyond that a lossy
+/// coercion could false-PASS two distinct values, so the compare stays strict
+/// (documented divergence: Python compares int-vs-float exactly at any
+/// magnitude; dataset-side integers beyond 64 bits are refused upstream by
+/// the grader, so this affects only pathological model outputs).
+/// JSON `true`/`false` never coerce to 1/0 — a deliberate divergence from
+/// Python's bool-int equality: the oracle's JSON type is part of the answer.
+fn json_value_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            if x == y {
+                return true;
+            }
+            let exact = |n: &serde_json::Number| -> Option<f64> {
+                if let Some(i) = n.as_i64() {
+                    (i.unsigned_abs() <= (1u64 << 53)).then_some(i as f64)
+                } else if let Some(u) = n.as_u64() {
+                    (u <= (1u64 << 53)).then_some(u as f64)
+                } else {
+                    n.as_f64() // already a float
+                }
+            };
+            matches!((exact(x), exact(y)), (Some(fx), Some(fy)) if fx == fy)
+        }
+        (Value::Array(xs), Value::Array(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| json_value_eq(x, y))
+        }
+        (Value::Object(xo), Value::Object(yo)) => {
+            xo.len() == yo.len()
+                && xo
+                    .iter()
+                    .all(|(k, x)| yo.get(k).is_some_and(|y| json_value_eq(x, y)))
+        }
+        _ => a == b,
     }
 }
 
@@ -218,5 +260,28 @@ mod tests {
         assert!(!m.matches("thirty", "30"));
         // Expected isn't JSON → oracle isn't a JSON value; TrimmedLines fallback.
         assert!(m.matches("YES \n", "YES"));
+    }
+
+    #[test]
+    fn json_mode_coerces_int_float_like_python() {
+        // Upstream grades in Python where 5 == 5.0 — a model computing 10/2
+        // must not fail on the numeric variant (war-room F2).
+        let m = ComparisonMode::Json;
+        assert!(m.matches("5.0", "5"));
+        assert!(m.matches("5", "5.0"));
+        assert!(m.matches("[1.0, 2]", "[1, 2.0]"));
+        assert!(m.matches("{\"a\": 5.0}", "{\"a\": 5}"));
+        assert!(m.matches("-3.0", "-3"));
+        // Value differences still fail.
+        assert!(!m.matches("5.5", "5"));
+        assert!(!m.matches("[1.0, 2]", "[1, 3]"));
+        // Bools deliberately do NOT coerce to ints (JSON type is the answer).
+        assert!(!m.matches("true", "1"));
+        // Ints beyond 2^53 stay variant-strict — no lossy f64 false-pass.
+        assert!(!m.matches("9007199254740993.0", "9007199254740993"));
+        // Same huge int on both sides still equal (variant equality).
+        assert!(m.matches("9007199254740993", "9007199254740993"));
+        // Object length mismatch fails.
+        assert!(!m.matches("{\"a\": 1, \"b\": 2}", "{\"a\": 1}"));
     }
 }

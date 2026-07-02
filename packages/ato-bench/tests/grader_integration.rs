@@ -308,6 +308,35 @@ mod exec {
     }
 
     #[test]
+    fn functional_deep_recursion_passes_with_upstream_recursion_limit() {
+        // War-room F1: the official LCB harness sets sys.setrecursionlimit
+        // (50000); Python's default of 1000 would unfair-fail standard
+        // recursive-DP solutions. Depth 5000 dies without the preamble's
+        // limit and must pass with it.
+        let sb = sandbox();
+        let p = functional_problem();
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a, b):\n        def rec(n):\n            return 0 if n == 0 else rec(n - 1)\n        rec(5000)\n        return a + b",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert!(r.pass, "deep recursion must not unfair-fail: {r:?}");
+    }
+
+    #[test]
+    fn functional_stray_debug_print_does_not_corrupt_answer() {
+        // v2 sentinel driver: upstream compares the in-memory return value and
+        // never sees stdout, so a stray print() in a correct solution is
+        // harmless there — and now here too.
+        let sb = sandbox();
+        let p = functional_problem();
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a, b):\n        print(\"debug: merging\", a, b)\n        return a + b",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert!(r.pass, "stray prints must not corrupt the result: {r:?}");
+    }
+
+    #[test]
     fn functional_non_json_expected_is_invalid_problem() {
         // cso hardening: the functional oracle is by contract JSON; a non-JSON
         // expected must be flagged as a dataset defect, never quietly graded

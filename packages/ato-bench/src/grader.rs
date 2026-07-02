@@ -24,24 +24,70 @@ pub const DEFAULT_EXTRACTION_REGEX: &str = r"(?s)```(?:python|py)?\s*?\n(.*?)```
 
 const STDERR_EXCERPT_CAP: usize = 2_000;
 
-/// Version tag for the functional driver + preamble below. Recorded on the
-/// harness config (and therefore in its hash) whenever functional problems are
-/// graded. ANY edit to `FUNCTIONAL_PREAMBLE` or `FUNCTIONAL_DRIVER_TEMPLATE`
-/// changes the measurement and MUST bump this tag — the
-/// `driver_text_is_pinned_to_version` test enforces that.
-pub const FUNCTIONAL_DRIVER_VERSION: &str = "ato-bench/functional-driver/v1";
+/// Version tag for the functional grading measurement. Recorded on the harness
+/// config (and therefore in its hash) whenever functional problems are graded.
+/// Bump this tag for ANY change that can move a functional score: edits to
+/// `FUNCTIONAL_PREAMBLE` / `FUNCTIONAL_DRIVER_TEMPLATE` (enforced by the
+/// `driver_text_is_pinned_to_version` test) AND semantic changes to the
+/// functional branch of `grade_problem` or to `ComparisonMode::Json`'s
+/// equality rules (reviewer-enforced — text pins can't see semantics).
+///
+/// v2 (war-room R2): upstream-parity preamble (full LCB import block +
+/// sys.setrecursionlimit(50000)), sentinel-line result output (stray model
+/// prints no longer corrupt the answer), numeric-coercing JSON equality.
+pub const FUNCTIONAL_DRIVER_VERSION: &str = "ato-bench/functional-driver/v2";
 
-/// Import preamble prepended to functional programs, mirroring the standard
-/// LiveCodeBench harness convention so a missing `from typing import List`
-/// (LeetCode starter stubs assume it) doesn't count against the model.
-/// `import json, sys` comes LAST so no wildcard import can shadow them.
-const FUNCTIONAL_PREAMBLE: &str = "import math\nfrom typing import *\nfrom collections import *\nfrom itertools import *\nfrom functools import *\nfrom heapq import *\nfrom bisect import *\nimport json, sys\n";
+/// Import preamble prepended to functional programs, matching the official
+/// LiveCodeBench harness (`lcb_runner/evaluation/testing_util.py`): the full
+/// stdlib wildcard block plus `sys.setrecursionlimit(50000)` — recursive
+/// DP/DFS at LeetCode scale dies at Python's default limit of 1000, which
+/// would systematically unfair-fail exactly the problem class this harness
+/// grades. `import json, sys` comes LAST so no wildcard can shadow the names
+/// the driver itself needs.
+const FUNCTIONAL_PREAMBLE: &str = "\
+import sys\n\
+sys.setrecursionlimit(50000)\n\
+from string import *\n\
+from re import *\n\
+from datetime import *\n\
+from collections import *\n\
+from heapq import *\n\
+from bisect import *\n\
+from copy import *\n\
+from math import *\n\
+from random import *\n\
+from statistics import *\n\
+from itertools import *\n\
+from functools import *\n\
+from operator import *\n\
+from io import *\n\
+from typing import *\n\
+import string, re, datetime, collections, heapq, bisect, copy, math, random, statistics, itertools, functools, operator, io\n\
+import json, sys\n";
 
 /// Driver appended after the model's code: reads ONE JSON array of arguments
-/// from stdin, invokes `Solution().<func_name>(*args)`, prints the JSON-encoded
-/// return value. `{{func_name}}` is substituted with a VALIDATED Python
+/// from stdin, invokes `Solution().<func_name>(*args)`, and writes the
+/// JSON-encoded return value on a SENTINEL-prefixed final line. The grader
+/// compares only the last sentinel line, so a stray debug `print()` in an
+/// otherwise-correct solution doesn't corrupt the answer — mirroring the
+/// official harness, which compares the in-memory return value and never sees
+/// stdout at all. `{{func_name}}` is substituted with a VALIDATED Python
 /// identifier (see [`is_python_identifier`]).
-const FUNCTIONAL_DRIVER_TEMPLATE: &str = "\n\ndef _ato_bench_main():\n    _args = json.loads(sys.stdin.read())\n    _result = Solution().{{func_name}}(*_args)\n    print(json.dumps(_result))\n\n_ato_bench_main()\n";
+const FUNCTIONAL_DRIVER_TEMPLATE: &str = "\n\ndef _ato_bench_main():\n    _args = json.loads(sys.stdin.read())\n    _result = Solution().{{func_name}}(*_args)\n    sys.stdout.write(\"\\nATO_BENCH_RESULT:\" + json.dumps(_result) + \"\\n\")\n\n_ato_bench_main()\n";
+
+/// The sentinel marking the driver's result line in functional-run stdout.
+const RESULT_SENTINEL: &str = "ATO_BENCH_RESULT:";
+
+/// Extract the result payload from functional-run stdout: the LAST
+/// sentinel-prefixed line wins (the driver writes it after the model's code
+/// has finished; a model printing a fake sentinel earlier gains nothing it
+/// couldn't get by just returning that value).
+fn extract_sentinel_result(stdout: &str) -> Option<&str> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(|l| l.trim_start().strip_prefix(RESULT_SENTINEL))
+}
 
 /// Strict ASCII Python-identifier check for `func_name` before it is spliced
 /// into the driver source. The dataset is pinned-but-downloaded data; a
@@ -365,11 +411,30 @@ pub fn grade_problem(
                         Some("stdout exceeded capture cap; output too large to verify".into()),
                     );
                 }
-                if !comparison.matches(&out.stdout, &test.expected) {
+                let actual: &str = if problem.is_functional() {
+                    match extract_sentinel_result(&out.stdout) {
+                        Some(payload) => payload,
+                        None => {
+                            return receipt(
+                                false,
+                                passed,
+                                Some(FailureKind::WrongAnswer),
+                                Some(
+                                    "no result line — the program exited without the driver \
+                                     emitting a return value"
+                                        .into(),
+                                ),
+                            );
+                        }
+                    }
+                } else {
+                    &out.stdout
+                };
+                if !comparison.matches(actual, &test.expected) {
                     let detail = format!(
                         "expected {:?}, got {:?}",
                         truncate(&test.expected, 200),
-                        truncate(&out.stdout, 200)
+                        truncate(actual, 200)
                     );
                     return receipt(false, passed, Some(FailureKind::WrongAnswer), Some(detail));
                 }
@@ -433,7 +498,7 @@ mod tests {
         ));
         assert_eq!(
             pinned,
-            "a0bb248551a1b75839193832450ad82519c5e7005ffb65e0944fb7f3a0209b22",
+            "ca35c3e7d249c9deb5fcacb83f6ccb5518fd2e5a390783ef768b98d61d0bacf0",
             "driver/preamble text changed — bump FUNCTIONAL_DRIVER_VERSION and re-pin"
         );
     }
