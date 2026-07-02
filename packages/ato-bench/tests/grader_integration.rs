@@ -222,4 +222,119 @@ mod exec {
             out.stdout
         );
     }
+
+    // -------------------- functional (call-based) harness --------------------
+
+    /// Synthetic LeetCode-shaped problem: newline-separated JSON args in,
+    /// JSON-encoded return value out — the real LCB functional convention.
+    fn functional_problem() -> Problem {
+        Problem {
+            id: "synthetic/concat-lists-functional".into(),
+            source: "synthetic".into(),
+            language: Language::Python,
+            prompt: "Complete class Solution: concatLists(a, b) returns a + b.".into(),
+            tests: vec![
+                ato_bench::TestCase {
+                    input: "[1, 2]\n[3]".into(),
+                    expected: "[1, 2, 3]".into(),
+                },
+                ato_bench::TestCase {
+                    input: "[]\n[]".into(),
+                    expected: "[]".into(),
+                },
+            ],
+            release_date: None,
+            func_name: Some("concatLists".into()),
+            starter_code: Some(
+                "class Solution:\n    def concatLists(self, a: List[int], b: List[int]) -> List[int]:\n        ".into(),
+            ),
+            metadata: Default::default(),
+        }
+    }
+
+    #[test]
+    fn functional_solution_passes_via_driver() {
+        let sb = sandbox();
+        let p = functional_problem();
+        // Uses the List[...] annotation WITHOUT importing typing — the
+        // harness preamble must supply it (LeetCode stubs assume it).
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a: List[int], b: List[int]) -> List[int]:\n        return a + b",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert!(r.pass, "receipt: {r:?}");
+        assert_eq!(r.tests_passed, 2);
+    }
+
+    #[test]
+    fn functional_wrong_value_is_wrong_answer_not_crash() {
+        let sb = sandbox();
+        let p = functional_problem();
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a, b):\n        return b + a",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert!(!r.pass);
+        // First test [1,2]+[3]: b+a = [3,1,2] ≠ [1,2,3] → value mismatch.
+        assert_eq!(r.failure_kind, Some(FailureKind::WrongAnswer));
+    }
+
+    #[test]
+    fn functional_wrong_json_type_fails_value_compare() {
+        let sb = sandbox();
+        let p = functional_problem();
+        // Returns the STRING repr instead of the list — JSON value comparison
+        // must reject "[1, 2, 3]" (string) vs [1,2,3] (array).
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a, b):\n        return str(a + b)",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert!(!r.pass);
+        assert_eq!(r.failure_kind, Some(FailureKind::WrongAnswer));
+    }
+
+    #[test]
+    fn functional_malformed_arg_line_is_invalid_problem() {
+        let sb = sandbox();
+        let mut p = functional_problem();
+        p.tests[0].input = "[1, 2]\nnot json".into();
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a, b):\n        return a + b",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert!(!r.pass);
+        assert_eq!(r.failure_kind, Some(FailureKind::InvalidProblem));
+        assert!(!r.is_scorable(), "dataset defect must not hit the model's denominator");
+    }
+
+    #[test]
+    fn functional_non_json_expected_is_invalid_problem() {
+        // cso hardening: the functional oracle is by contract JSON; a non-JSON
+        // expected must be flagged as a dataset defect, never quietly graded
+        // under looser TrimmedLines text semantics.
+        let sb = sandbox();
+        let mut p = functional_problem();
+        p.tests[0].expected = "not json at all".into();
+        let resp = fenced(
+            "class Solution:\n    def concatLists(self, a, b):\n        return a + b",
+        );
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert_eq!(r.failure_kind, Some(FailureKind::InvalidProblem));
+        assert!(!r.is_scorable());
+    }
+
+    #[test]
+    fn functional_bad_func_name_is_invalid_problem_not_injection() {
+        let sb = sandbox();
+        let mut p = functional_problem();
+        p.func_name = Some("f(); import os; os.system('true') #".into());
+        let resp = fenced("class Solution:\n    def f(self):\n        return 1");
+        let r = grade_problem(&p, &resp, &ctx(), &GraderConfig::default(), sb.as_ref());
+        assert_eq!(r.failure_kind, Some(FailureKind::InvalidProblem));
+        assert!(r
+            .stderr_excerpt
+            .as_deref()
+            .unwrap_or_default()
+            .contains("not a Python identifier"));
+    }
 }

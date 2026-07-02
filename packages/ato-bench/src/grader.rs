@@ -221,6 +221,18 @@ pub fn grade_problem(
     let mut passed = 0usize;
     for test in &problem.tests {
         let stdin_payload = if problem.is_functional() {
+            // A functional oracle is BY CONTRACT a JSON-encoded return value.
+            // A non-JSON expected is a dataset defect — flag it instead of
+            // letting ComparisonMode::Json's generic TrimmedLines fallback
+            // quietly grade under looser text semantics (cso hardening).
+            if serde_json::from_str::<serde_json::Value>(test.expected.trim()).is_err() {
+                return receipt(
+                    false,
+                    passed,
+                    Some(FailureKind::InvalidProblem),
+                    Some("functional expected output is not valid JSON".into()),
+                );
+            }
             match functional_args_json(&test.input) {
                 Ok(json) => json,
                 Err(e) => {
