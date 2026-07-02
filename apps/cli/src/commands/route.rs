@@ -279,6 +279,7 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
             skipped_groups,
             skipped_receipts,
             &tie_note,
+            tie_broken_by_cost,
             mixed_bases,
         );
         if args.emit_toml {
@@ -301,7 +302,13 @@ fn pick_winner(eligible: &[Candidate]) -> (Candidate, bool, Option<String>) {
     let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
     let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
     let mut tied: Vec<Candidate> = eligible.iter().filter(|c| overlaps_front(c)).cloned().collect();
-    let tie_broken_by_cost = tied.len() > 1;
+    // "Broken by cost" is only claimed when cost/latency data EXISTS to break
+    // it — an all-n/a tied set falls through to the point estimate and the
+    // messaging must not pretend otherwise.
+    let tie_broken_by_cost = tied.len() > 1
+        && tied
+            .iter()
+            .any(|c| c.cost_per_task.is_some() || c.ms_per_task.is_some());
     tied.sort_by(|a, b| {
         cost(a)
             .partial_cmp(&cost(b))
@@ -314,7 +321,7 @@ fn pick_winner(eligible: &[Candidate]) -> (Candidate, bool, Option<String>) {
             })
     });
     let winner = tied[0].clone();
-    let tie_note = tie_broken_by_cost.then(|| {
+    let tie_note = (tied.len() > 1).then(|| {
         tied.iter()
             .skip(1)
             .map(|c| c.model.clone())
@@ -332,6 +339,7 @@ fn print_advisory(
     skipped_groups: usize,
     skipped_receipts: usize,
     tie_note: &Option<String>,
+    tie_broken_by_cost: bool,
     mixed_bases: bool,
 ) {
     println!("──────── OPEN-BOX ROUTE (advisory) ────────");
@@ -339,9 +347,17 @@ fn print_advisory(
     println!("evidence:  code-generation (LiveCodeBench-style); task-type-aware routing arrives with more suites");
     println!("\nDECISION:  {} ({})", winner.model, winner.provider);
     if let Some(others) = tie_note {
-        println!(
-            "           ⚠ statistically indistinguishable from {others} at 95% (CIs overlap; accuracy cannot honestly decide) — chosen by cost, then latency."
-        );
+        // Phrasing is anchored on the FRONT-RUNNER: each named model's CI
+        // overlaps the front-runner's — no pairwise claim among them.
+        if tie_broken_by_cost {
+            println!(
+                "           ⚠ {others} overlap the front-runner's 95% CI (accuracy cannot honestly separate them) — chosen by cost, then latency."
+            );
+        } else {
+            println!(
+                "           ⚠ {others} overlap the front-runner's 95% CI, and no cost/latency data exists among them — highest point estimate retained."
+            );
+        }
     }
     if mixed_bases {
         println!(
@@ -406,12 +422,14 @@ fn toml_snippet(task: &str, winner: &Candidate, group: &EvidenceGroup) -> String
          provider = \"{}\"\n\
          evidence_dataset_hash = \"{}\"\n\
          evidence_harness_hash = \"{}\"\n\
+         evidence_env_hash = \"{}\"\n\
          evidence = \"{}/{} pass ({} basis), {} receipt(s), latest {}\"",
         task.replace('"', "'"),
         winner.model,
         winner.provider,
         group.dataset_hash,
         group.harness_hash,
+        group.env_hash,
         winner.passes,
         winner.n,
         winner.rate_basis,
