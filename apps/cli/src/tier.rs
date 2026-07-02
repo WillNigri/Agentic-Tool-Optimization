@@ -190,6 +190,24 @@ pub const FEATURES: &[FeatureGate] = &[
         min_tier: Tier::Pro,
         roi: "Read failing methodology cells + propose a structured change to the agent definition + A/B test the change. The codified self-improvement loop you'd otherwise script by hand.",
     },
+    // Routing automation (open-box router). The FREE `ato route --explain`
+    // is a static advisory over the user's LOCAL bench evidence; anything
+    // that ACTS on a route (auto-dispatch, persisted policy, scheduled
+    // re-evaluation) is automation = Pro, registered here the day route
+    // shipped per the open-core rule. Implementation lives in ato-cloud,
+    // never in this repo.
+    FeatureGate {
+        id: "route.apply",
+        label: "Auto-apply routing decisions",
+        min_tier: Tier::Pro,
+        roi: "Dispatch through the routed model automatically — decision to execution with zero clicks.",
+    },
+    FeatureGate {
+        id: "route.watch",
+        label: "Continuous routing",
+        min_tier: Tier::Pro,
+        roi: "Re-evaluate routes as new evidence lands and on schedule — your routing table stays current without re-running anything by hand.",
+    },
 ];
 
 pub fn lookup_feature(id: &str) -> Option<&'static FeatureGate> {

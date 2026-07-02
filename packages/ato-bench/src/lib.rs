@@ -23,6 +23,7 @@
 // ato-cloud backend, never here.
 
 pub mod cutoffs;
+pub mod evidence;
 pub mod grader;
 pub mod lcb;
 pub mod problem;
@@ -32,6 +33,7 @@ pub mod scorecard;
 pub mod stats;
 
 pub use cutoffs::{all_cutoffs, cutoff_for_model, CutoffEntry, CutoffKind};
+pub use evidence::{load_receipts, EvidenceGroup, EvidenceLoad, ModelEvidence};
 pub use grader::{
     extract_code, grade_problem, GraderConfig, DEFAULT_EXTRACTION_REGEX,
     FUNCTIONAL_DRIVER_VERSION,
@@ -45,5 +47,5 @@ pub use receipt::{
 pub use sandbox::{
     select_sandbox, ExecLimits, ExecOutcome, Sandbox, SandboxError, SandboxOptions, SandboxReport,
 };
-pub use scorecard::{ContaminationSummary, CutoffOrigin, ModelCutoffInfo, Scorecard};
+pub use scorecard::{ContaminationSummary, CutoffOrigin, ModelCutoffInfo, RunTotals, Scorecard};
 pub use stats::{wilson_interval, WilsonInterval, Z_90, Z_95, Z_99};
