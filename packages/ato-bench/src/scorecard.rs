@@ -44,6 +44,11 @@ pub struct Scorecard {
     /// subsets — the field makes that visible instead of hash-breaking it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_cutoff: Option<ModelCutoffInfo>,
+    /// Run accounting (cost/latency/tokens) for `ato route`'s tie-breaking.
+    /// Deliberately OUTSIDE all hashes: what a run cost is metadata about the
+    /// run, not part of the measurement's identity — two runs with equal
+    /// hashes and different spend are still the same benchmark. `None` on
+    /// receipts written before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totals: Option<RunTotals>,
     pub receipts: Vec<TaskReceipt>,

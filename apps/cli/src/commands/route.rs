@@ -71,6 +71,13 @@ pub fn run(args: RouteArgs, db_path: &str) -> Result<()> {
         RouteCmd::Explain(a) => explain(a, db_path),
         // The gates ARE the implementation here: automation is Pro and lives
         // in ato-cloud. A Pro-tier user is pointed at the ato-pro binary.
+        //
+        // Boundary note (war-room F4): `require_feature` uses the standard
+        // tier mechanism, which may refresh the cached tier via the auth API
+        // — the same as every other Pro gate (e.g. diagnose --apply). The
+        // "local evidence only" boundary applies to ROUTING EVIDENCE:
+        // `route explain` performs zero network reads of any kind; the gate
+        // check reads auth state, never evidence.
         RouteCmd::Apply => {
             crate::tier::require_feature("route.apply")?;
             println!("route apply is delivered via the ato-pro binary (`ato pro install`).");
@@ -90,7 +97,7 @@ pub fn default_receipt_store() -> Option<PathBuf> {
 }
 
 /// One ranked candidate, with everything the decision used.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 struct Candidate {
     model: String,
     provider: String,
@@ -183,59 +190,95 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
         .max_by_key(|g| group_score(g))
         .context("no evidence groups")?;
     let skipped_groups = load.groups.len() - 1;
+    // Comparability is the FULL hash triple — a group differing only by
+    // env_hash is just as incomparable as one with a different dataset
+    // (war-room F3).
     let skipped_receipts: usize = load
         .groups
         .iter()
         .filter(|g| {
-            g.dataset_hash != chosen.dataset_hash || g.harness_hash != chosen.harness_hash
+            g.dataset_hash != chosen.dataset_hash
+                || g.harness_hash != chosen.harness_hash
+                || g.env_hash != chosen.env_hash
         })
         .map(|g| g.scorecards.len())
         .sum();
 
-    // 4. Rank: keyed candidates by point estimate; CI-overlap between the top
-    //    two is declared and broken by cost, then latency. Unkeyed models in
-    //    the evidence are shown but not eligible.
+    // 4. Rank. The DECLARED policy is the IMPLEMENTED policy (war-room F1):
+    //    a) order eligible candidates by point estimate;
+    //    b) candidates whose CI overlaps the front-runner's CI are
+    //       statistically indistinguishable from it at 95% — within that
+    //       set, accuracy cannot honestly decide, so COST does (then
+    //       latency, then point as the final formality);
+    //    c) unkeyed models are shown for transparency but never eligible.
     let evidence = chosen.model_evidence();
     let mut candidates: Vec<Candidate> = evidence
         .iter()
         .map(|ev| candidate_from(ev, keyed(&ev.provider)))
         .collect();
-    candidates.sort_by(|a, b| {
-        b.key_available
-            .cmp(&a.key_available)
-            .then(b.point.partial_cmp(&a.point).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| {
-                let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
-                cost(a).partial_cmp(&cost(b)).unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .then_with(|| {
-                let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
-                ms(a).partial_cmp(&ms(b)).unwrap_or(std::cmp::Ordering::Equal)
-            })
-    });
+    let by_point = |a: &Candidate, b: &Candidate| {
+        b.point
+            .partial_cmp(&a.point)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    };
+    let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
+    let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
+    let by_cost_then_latency = |a: &Candidate, b: &Candidate| {
+        cost(a)
+            .partial_cmp(&cost(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ms(a).partial_cmp(&ms(b)).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| by_point(a, b))
+    };
 
-    let eligible: Vec<&Candidate> = candidates.iter().filter(|c| c.key_available).collect();
+    // Order everything by point for DISPLAY (eligible first).
+    candidates.sort_by(|a, b| b.key_available.cmp(&a.key_available).then(by_point(a, b)));
+    let eligible: Vec<Candidate> = candidates
+        .iter()
+        .filter(|c| c.key_available)
+        .cloned()
+        .collect();
     if eligible.is_empty() {
         bail!(
-            "local evidence exists for {} model(s), but you have no API key for any of them — \
-             add a key (Settings → API Keys) or bench a model you have a key for.",
+            "local evidence exists for {} model(s) in the selected group, but you have no API \
+             key for any of them — add a key (Settings → API Keys, or the provider env var, \
+             e.g. GEMINI_API_KEY) or bench a model you have a key for.",
             candidates.len()
         );
     }
-    let winner = eligible[0];
-    let tie_with_runner_up = eligible.get(1).map(|second| {
-        let overlap = winner.ci_low <= second.ci_high && second.ci_low <= winner.ci_high;
-        (second.model.clone(), overlap)
+    // The indistinguishable set: everyone whose CI overlaps the front-runner's.
+    let front = &eligible[0];
+    let overlaps_front = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
+    let mut tied: Vec<Candidate> = eligible.iter().filter(|c| overlaps_front(c)).cloned().collect();
+    let tie_broken_by_cost = tied.len() > 1;
+    tied.sort_by(by_cost_then_latency);
+    let winner = tied[0].clone();
+    let tie_note = tie_broken_by_cost.then(|| {
+        let others: Vec<String> = tied
+            .iter()
+            .skip(1)
+            .map(|c| c.model.clone())
+            .collect();
+        others.join(", ")
     });
+    // Candidates on different rate bases (contamination-clean vs
+    // all-scorable) aren't measuring quite the same thing — rank them, but
+    // say so loudly (war-room F3).
+    let mixed_bases = eligible
+        .iter()
+        .any(|c| c.rate_basis != eligible[0].rate_basis);
 
-    // 5. Emit.
+    // 5. Emit. With --json the TOML snippet rides INSIDE the JSON (a mixed
+    //    stdout stream would be parseable by neither consumer).
     if args.json {
-        let out = serde_json::json!({
+        let mut out = serde_json::json!({
             "task": args.task,
             "evidence_class": "code-generation (LiveCodeBench-style)",
             "decision": winner.model,
             "provider": winner.provider,
-            "tie_broken_by_cost": tie_with_runner_up.as_ref().map(|(_, o)| *o).unwrap_or(false),
+            "tie_broken_by_cost": tie_broken_by_cost,
+            "statistically_tied_with": tie_note,
+            "mixed_rate_bases": mixed_bases,
             "candidates": candidates,
             "evidence": {
                 "dataset_hash": chosen.dataset_hash,
@@ -246,20 +289,24 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
                 "incomparable_receipts_skipped": skipped_receipts,
             },
         });
+        if args.emit_toml {
+            out["router_toml"] = serde_json::json!(toml_snippet(&args.task, &winner, chosen));
+        }
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         print_advisory(
             &args.task,
-            winner,
+            &winner,
             &candidates,
             chosen,
             skipped_groups,
             skipped_receipts,
-            &tie_with_runner_up,
+            &tie_note,
+            mixed_bases,
         );
-    }
-    if args.emit_toml {
-        print_toml(&args.task, winner, chosen);
+        if args.emit_toml {
+            println!("\n{}", toml_snippet(&args.task, &winner, chosen));
+        }
     }
     Ok(())
 }
@@ -271,18 +318,22 @@ fn print_advisory(
     group: &EvidenceGroup,
     skipped_groups: usize,
     skipped_receipts: usize,
-    tie: &Option<(String, bool)>,
+    tie_note: &Option<String>,
+    mixed_bases: bool,
 ) {
     println!("──────── OPEN-BOX ROUTE (advisory) ────────");
     println!("task:      {task}");
     println!("evidence:  code-generation (LiveCodeBench-style); task-type-aware routing arrives with more suites");
     println!("\nDECISION:  {} ({})", winner.model, winner.provider);
-    if let Some((second, overlap)) = tie {
-        if *overlap {
-            println!(
-                "           ⚠ statistically indistinguishable from {second} at 95% (CIs overlap; n too small to separate) — tie broken by cost, then latency."
-            );
-        }
+    if let Some(others) = tie_note {
+        println!(
+            "           ⚠ statistically indistinguishable from {others} at 95% (CIs overlap; accuracy cannot honestly decide) — chosen by cost, then latency."
+        );
+    }
+    if mixed_bases {
+        println!(
+            "           ⚠ candidates are on MIXED rate bases (contamination-clean vs all-scorable) — not strictly the same measurement; bench with a cutoff-known model set to align."
+        );
     }
     println!("\ncandidates (ranked):");
     for c in candidates {
@@ -333,16 +384,25 @@ fn print_advisory(
     println!("───────────────────────────────────────────");
 }
 
-fn print_toml(task: &str, winner: &Candidate, group: &EvidenceGroup) {
-    println!("\n# ato-router.toml — static advisory snippet (commit this yourself;");
-    println!("# ATO never applies it automatically — that automation is route.apply, Pro)");
-    println!("[route.\"{}\"]", task.replace('"', "'"));
-    println!("model = \"{}\"", winner.model);
-    println!("provider = \"{}\"", winner.provider);
-    println!("evidence_dataset_hash = \"{}\"", group.dataset_hash);
-    println!("evidence_harness_hash = \"{}\"", group.harness_hash);
-    println!(
-        "evidence = \"{}/{} pass ({} basis), {} receipt(s), latest {}\"",
-        winner.passes, winner.n, winner.rate_basis, winner.receipts, winner.latest_run_date
-    );
+fn toml_snippet(task: &str, winner: &Candidate, group: &EvidenceGroup) -> String {
+    format!(
+        "# ato-router.toml — static advisory snippet (commit this yourself;\n\
+         # ATO never applies it automatically — that automation is route.apply, Pro)\n\
+         [route.\"{}\"]\n\
+         model = \"{}\"\n\
+         provider = \"{}\"\n\
+         evidence_dataset_hash = \"{}\"\n\
+         evidence_harness_hash = \"{}\"\n\
+         evidence = \"{}/{} pass ({} basis), {} receipt(s), latest {}\"",
+        task.replace('"', "'"),
+        winner.model,
+        winner.provider,
+        group.dataset_hash,
+        group.harness_hash,
+        winner.passes,
+        winner.n,
+        winner.rate_basis,
+        winner.receipts,
+        winner.latest_run_date
+    )
 }

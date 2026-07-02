@@ -33,13 +33,24 @@ pub struct ModelEvidence {
 pub fn load_receipts(paths: &[PathBuf]) -> EvidenceLoad {
     let mut scorecards = Vec::new();
     let mut skipped = Vec::new();
+    // A receipt named twice (e.g. the default store passed again via
+    // --receipts) must count ONCE — double-loading would silently double a
+    // model's evidence weight. Canonicalized-path dedupe.
+    let mut seen: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut load_once =
+        |file: &Path, scorecards: &mut Vec<Scorecard>, skipped: &mut Vec<(PathBuf, String)>| {
+            let canonical = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+            if seen.insert(canonical) {
+                load_file(file, scorecards, skipped);
+            }
+        };
 
     for path in paths {
         if path.is_dir() {
             match read_json_files(path) {
                 Ok(files) => {
                     for file in files {
-                        load_file(&file, &mut scorecards, &mut skipped);
+                        load_once(&file, &mut scorecards, &mut skipped);
                     }
                 }
                 Err(err) => skipped.push((path.clone(), err)),
@@ -47,7 +58,7 @@ pub fn load_receipts(paths: &[PathBuf]) -> EvidenceLoad {
             continue;
         }
 
-        load_file(path, &mut scorecards, &mut skipped);
+        load_once(path, &mut scorecards, &mut skipped);
     }
 
     let mut grouped: BTreeMap<(String, String, String), Vec<Scorecard>> = BTreeMap::new();

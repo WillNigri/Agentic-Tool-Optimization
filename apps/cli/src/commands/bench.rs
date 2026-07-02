@@ -636,13 +636,26 @@ fn save_receipt(sc: &Scorecard) -> Result<std::path::PathBuf> {
         .ok_or_else(|| anyhow!("cannot resolve home directory"))?;
     std::fs::create_dir_all(&store).with_context(|| format!("create {}", store.display()))?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    let model_slug: String = sc
-        .model
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
-        .collect();
-    let hash8: String = sc.dataset_hash().chars().take(8).collect();
-    let path = store.join(format!("{stamp}-{model_slug}-{hash8}.json"));
+    let slug = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
+            .collect()
+    };
+    // Provider is part of the name (two providers can serve the same model
+    // id), and an existing path gets a numeric suffix instead of a silent
+    // overwrite — losing evidence would change routing outcomes invisibly.
+    let base = format!(
+        "{stamp}-{}-{}-{}",
+        slug(&sc.provider),
+        slug(&sc.model),
+        sc.dataset_hash().chars().take(8).collect::<String>()
+    );
+    let mut path = store.join(format!("{base}.json"));
+    let mut counter = 2;
+    while path.exists() {
+        path = store.join(format!("{base}-{counter}.json"));
+        counter += 1;
+    }
     std::fs::write(&path, serde_json::to_string_pretty(sc)?)
         .with_context(|| format!("write {}", path.display()))?;
     Ok(path)
