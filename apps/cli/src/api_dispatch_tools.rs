@@ -796,8 +796,11 @@ impl Conversation {
                 let mut body = serde_json::json!({
                     "model": model,
                     "messages": messages,
-                    "max_tokens": 8192,
                 });
+                // Cap param is per-provider: gpt-5-class 400s on `max_tokens`
+                // (war-room C193A841 — this tools path was the missed site).
+                body[crate::api_dispatch::output_cap_param(provider.slug)] =
+                    serde_json::json!(8192);
                 if !suppress_tools {
                     let oa_tools: Vec<serde_json::Value> = tools
                         .iter()
@@ -1253,6 +1256,40 @@ mod tests {
             env_var: "TEST_KEY",
             flavor: "anthropic",
         }
+    }
+
+    // War-room C193A841: the tools body was the missed max_tokens site — the
+    // headline grounded mode (--require-tools) 400'd on gpt-5 even after the
+    // buffered path was fixed. Pin the cap field per provider slug.
+    /// Unlike `mock_openai_provider` (slug "test-openai"), this one carries
+    /// the REAL slug — the cap-param choice keys on it.
+    fn mock_real_openai_provider() -> ApiProvider {
+        ApiProvider {
+            slug: "openai",
+            base_url: "https://api.openai.com",
+            path: "/v1/chat/completions",
+            default_model: "gpt-test",
+            env_var: "TEST_KEY",
+            flavor: "openai",
+        }
+    }
+
+    #[test]
+    fn openai_tools_body_uses_max_completion_tokens_only() {
+        let p = mock_real_openai_provider();
+        let conv = Conversation::new(&p, &[], "hello");
+        let body = conv.build_request_body(&p, &[], "gpt-5", false);
+        assert_eq!(body["max_completion_tokens"], serde_json::json!(8192));
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn compat_tools_body_keeps_max_tokens() {
+        let p = mock_minimax_provider();
+        let conv = Conversation::new(&p, &[], "hello");
+        let body = conv.build_request_body(&p, &[], "MiniMax-M2", false);
+        assert_eq!(body["max_tokens"], serde_json::json!(8192));
+        assert!(body.get("max_completion_tokens").is_none());
     }
 
     // v2.7.8 PR-3 — Anthropic emits tool invocations as content

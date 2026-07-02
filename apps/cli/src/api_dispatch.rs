@@ -148,7 +148,7 @@ fn parse_dispatch_max_tokens_env(raw: Option<&str>) -> Option<u64> {
 /// successfully through ATO). Every other openai-compatible provider
 /// (minimax/deepseek/qwen/zai/grok) still expects `max_tokens`, and anthropic
 /// requires it.
-fn output_cap_param(provider_slug: &str) -> &'static str {
+pub(crate) fn output_cap_param(provider_slug: &str) -> &'static str {
     if provider_slug == "openai" {
         "max_completion_tokens"
     } else {
@@ -525,7 +525,10 @@ where
     // and emit the full reply as a single chunk so callers that
     // pipe on_chunk to stdout still see the output. Real streaming
     // for anthropic is a separate follow-up.
-    if provider.flavor == "anthropic" {
+    if provider.flavor == "anthropic" || provider.flavor == "gemini" {
+        // gemini: the request body AND event format below are OpenAI-shaped;
+        // gemini reaching this path got a structurally wrong request (codex
+        // R1 finding). Same buffered fallback as anthropic.
         let outcome = dispatch_with_history(provider, history, prompt, model_override, conn)?;
         if let Some(text) = outcome.response.as_deref() {
             on_chunk(text);
@@ -566,6 +569,14 @@ where
     });
     // Cap param name is per-provider (gpt-5-class 400s on `max_tokens`).
     body[output_cap_param(provider.slug)] = serde_json::json!(4096);
+    // Honor the same env override as the buffered path (gemini seat R1:
+    // the streaming path silently ignored it).
+    inject_dispatch_max_tokens(
+        provider.slug,
+        provider.flavor,
+        &mut body,
+        parse_dispatch_max_tokens_env(std::env::var("ATO_DISPATCH_MAX_TOKENS").ok().as_deref()),
+    );
 
     let start = std::time::Instant::now();
     let resp = client
