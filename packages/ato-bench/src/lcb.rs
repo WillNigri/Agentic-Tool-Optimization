@@ -280,6 +280,9 @@ fn record_to_problem(
         // e.g. "2023-08-21T00:00:00" — the contamination classifier reads the
         // date prefix. This is DATA, not a default filter.
         release_date: Some(rec.contest_date.clone()),
+        // Populated by the functional import path (same unit, importer slice).
+        func_name: None,
+        starter_code: None,
         metadata,
     }))
 }

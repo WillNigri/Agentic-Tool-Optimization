@@ -71,11 +71,30 @@ pub struct Problem {
     /// filtering. `None` for synthetic problems (no real-world release).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// For functional/call-based problems (LeetCode-style): the method name on
+    /// `class Solution` the tests invoke; test inputs are newline-separated
+    /// JSON argument values and expected output is the JSON-encoded return.
+    /// `None` = stdin/stdout problem. Plain optional fields (not an enum) so
+    /// pre-existing problem JSON and receipts deserialize unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub func_name: Option<String>,
+    /// The upstream starter code (class stub with type hints) handed to the
+    /// model for functional problems. Faithful passthrough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter_code: Option<String>,
     /// Faithful passthrough of extra upstream fields (e.g. `difficulty`,
     /// `platform`). This is DATA, not curation — carried so later analysis can
     /// stratify without a re-fetch. Empty by default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+}
+
+impl Problem {
+    /// Functional (call-based) problems are graded through the driver harness;
+    /// stdin problems pipe test input directly to the program.
+    pub fn is_functional(&self) -> bool {
+        self.func_name.is_some()
+    }
 }
 
 /// How generated stdout is compared to the expected output.
@@ -91,6 +110,15 @@ pub enum ComparisonMode {
     /// missing/extra final newline without accepting genuinely wrong answers).
     #[default]
     TrimmedLines,
+    /// Parse both sides as JSON values and compare for exact value equality —
+    /// the mode for functional problems, whose driver prints
+    /// `json.dumps(return_value)` and whose oracle is the JSON-encoded
+    /// expected return. Tolerates formatting (whitespace, key order), not
+    /// value differences. If the EXPECTED side is not valid JSON the oracle
+    /// isn't a JSON value at all, so this falls back to `TrimmedLines`; if
+    /// only the ACTUAL side fails to parse, the program printed something
+    /// other than a JSON value and the test fails.
+    Json,
 }
 
 impl ComparisonMode {
@@ -100,7 +128,17 @@ impl ComparisonMode {
             ComparisonMode::Exact => actual == expected,
             ComparisonMode::Trimmed => actual.trim() == expected.trim(),
             ComparisonMode::TrimmedLines => normalize_lines(actual) == normalize_lines(expected),
+            ComparisonMode::Json => json_matches(actual, expected),
         }
+    }
+}
+
+fn json_matches(actual: &str, expected: &str) -> bool {
+    match serde_json::from_str::<serde_json::Value>(expected.trim()) {
+        Ok(exp) => serde_json::from_str::<serde_json::Value>(actual.trim())
+            .map(|act| act == exp)
+            .unwrap_or(false),
+        Err(_) => normalize_lines(actual) == normalize_lines(expected),
     }
 }
 
@@ -154,10 +192,31 @@ mod tests {
                 expected: "5".into(),
             }],
             release_date: None,
+            func_name: None,
+            starter_code: None,
             metadata: BTreeMap::new(),
         };
         let json = serde_json::to_string(&p).unwrap();
         let back: Problem = serde_json::from_str(&json).unwrap();
         assert_eq!(p, back);
+        assert!(!back.is_functional());
+        // Problem JSON written before the functional fields existed still
+        // deserializes (fields default to None → stdin problem).
+        assert!(!json.contains("func_name"));
+    }
+
+    #[test]
+    fn json_mode_compares_values_not_text() {
+        let m = ComparisonMode::Json;
+        assert!(m.matches("30", "30"));
+        assert!(m.matches("[1, 2]", "[1,2]"));
+        assert!(m.matches("{\"b\": 1, \"a\": 2}", "{\"a\":2,\"b\":1}"));
+        assert!(m.matches("true\n", "true"));
+        assert!(!m.matches("30", "31"));
+        assert!(!m.matches("[1,2]", "[2,1]"));
+        // Actual isn't JSON while expected is → fail, not fallback.
+        assert!(!m.matches("thirty", "30"));
+        // Expected isn't JSON → oracle isn't a JSON value; TrimmedLines fallback.
+        assert!(m.matches("YES \n", "YES"));
     }
 }
