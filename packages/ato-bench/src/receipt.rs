@@ -56,7 +56,14 @@ fn to_hex(bytes: &[u8]) -> String {
 /// bit-reproducible and repeated attempts should report a distribution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sampling {
-    pub temperature: f64,
+    /// `None` = provider-default sampling: gpt-5-class and fable-class
+    /// reasoning models REJECT a pinned temperature outright (HTTP 400,
+    /// found live 2026-07-02), so temp-0 reproducibility physically cannot
+    /// apply to them. Absent-when-None keeps pre-existing temp-pinned
+    /// harness hashes byte-stable; a provider-default run hashes differently
+    /// — honestly, since it IS a different measurement.
+    #[serde(default = "default_temperature", skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,10 +75,14 @@ pub struct Sampling {
     pub attempts: u32,
 }
 
+fn default_temperature() -> Option<f64> {
+    Some(0.0)
+}
+
 impl Default for Sampling {
     fn default() -> Self {
         Self {
-            temperature: 0.0,
+            temperature: Some(0.0),
             top_p: None,
             max_tokens: None,
             seed: None,
@@ -532,7 +543,7 @@ mod tests {
     fn sampling_default_is_one_attempt_temp_zero() {
         let s = Sampling::default();
         assert_eq!(s.attempts, 1);
-        assert_eq!(s.temperature, 0.0);
+        assert_eq!(s.temperature, Some(0.0));
         assert!(s.seed.is_none());
     }
 }

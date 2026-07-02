@@ -88,6 +88,14 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 0.0)]
     temperature: f64,
 
+    /// Don't pin a temperature — use each provider's default sampling.
+    /// REQUIRED for gpt-5-class / fable-class reasoning models, which reject
+    /// a pinned temperature outright (HTTP 400). Recorded honestly in the
+    /// receipt (sampling.temperature absent → different harness hash: a
+    /// provider-default run IS a different measurement).
+    #[arg(long, default_value_t = false)]
+    provider_default_sampling: bool,
+
     /// Max output tokens per dispatch. Explicit + generous by default: a
     /// response truncated at the provider's cap loses its closing code fence
     /// and the program can't be graded on its merits. Recorded in the
@@ -325,6 +333,11 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         }
     }
 
+    let effective_temperature: Option<f64> = if args.provider_default_sampling {
+        None
+    } else {
+        Some(args.temperature)
+    };
     // Functional fields are set ONLY when functional problems actually run, so
     // stdin-only runs keep their pre-functional harness hash (the fields are
     // skip_serialized when None).
@@ -338,7 +351,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             .then(|| ato_bench::FUNCTIONAL_DRIVER_VERSION.to_string()),
         stop_tokens: Vec::new(),
         sampling: Sampling {
-            temperature: args.temperature,
+            temperature: effective_temperature,
             top_p: None,
             max_tokens: Some(args.max_tokens),
             seed: None,
@@ -367,11 +380,16 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             })?
             .to_string();
         let cutoff_info = resolve_cutoff(model, &cutoff_overrides);
-        eprintln!(
-            "\n=== Benchmarking {model} ({provider}) over {} problems at temperature {} ===",
-            problems.len(),
-            args.temperature
-        );
+        match effective_temperature {
+            Some(t) => eprintln!(
+                "\n=== Benchmarking {model} ({provider}) over {} problems at temperature {t} ===",
+                problems.len(),
+            ),
+            None => eprintln!(
+                "\n=== Benchmarking {model} ({provider}) over {} problems at provider-default sampling (temperature not pinned) ===",
+                problems.len(),
+            ),
+        }
         match &cutoff_info {
             Some(c) => eprintln!(
                 "Training cutoff: {} ({})",
@@ -407,7 +425,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 model,
                 &prompt,
                 db_path,
-                args.temperature,
+                effective_temperature,
                 args.max_tokens,
                 &wr_id,
             ) {
@@ -499,12 +517,12 @@ fn dispatch_one(
     model: &str,
     prompt: &str,
     db_path: &str,
-    temperature: f64,
+    temperature: Option<f64>,
     max_tokens: u64,
     wr_id: &str,
 ) -> Result<DispatchReceipt> {
-    let out = Command::new(exe)
-        .arg("dispatch")
+    let mut cmd = Command::new(exe);
+    cmd.arg("dispatch")
         .arg(runtime)
         .arg(prompt)
         .arg("--model")
@@ -513,8 +531,11 @@ fn dispatch_one(
         .arg(wr_id)
         .arg("--db")
         .arg(db_path)
-        .env("ATO_DISPATCH_TEMPERATURE", format!("{temperature}"))
-        .env("ATO_DISPATCH_MAX_TOKENS", format!("{max_tokens}"))
+        .env("ATO_DISPATCH_MAX_TOKENS", format!("{max_tokens}"));
+    if let Some(t) = temperature {
+        cmd.env("ATO_DISPATCH_TEMPERATURE", format!("{t}"));
+    }
+    let out = cmd
         .output()
         .with_context(|| format!("spawn `ato dispatch {runtime}`"))?;
     if !out.status.success() {
