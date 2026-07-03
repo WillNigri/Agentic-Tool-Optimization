@@ -109,19 +109,21 @@ DECISION:  claude-sonnet-4-6 (anthropic)
            ⚠ gemini-3-flash-preview, gpt-5, claude-fable-5 overlap the front-runner's
              95% CI (accuracy cannot honestly separate them) — chosen by cost, then latency.
 
-    claude-fable-5           83.3%  CI [55.2%, 95.3%]  (10/12)  $0.1031/task   25s/task
-    gemini-3-flash-preview   83.3%  CI [55.2%, 95.3%]  (10/12, contamination-clean)  $0.0476/task   69s/task
-    gpt-5                    83.3%  CI [55.2%, 95.3%]  (10/12, contamination-clean)  $0.0720/task   93s/task
-    claude-sonnet-4-6        66.7%  CI [39.1%, 86.2%]  (8/12)   $0.0162/task   16s/task
+    claude-fable-5           85.7%  CI [70.6%, 93.7%]  (30/35)  $0.099/task   25s/task
+    gpt-5                    79.6%  CI [66.4%, 88.5%]  (39/49, contamination-clean)  $0.056/task   93s/task
+    gemini-3-flash-preview   73.5%  CI [59.7%, 83.8%]  (36/49, contamination-clean)  $0.040/task   50s/task
+    claude-sonnet-4-6        69.4%  CI [55.5%, 80.5%]  (34/49)  $0.021/task   19s/task
 
-  dataset_hash: 0dd032dd…   harness_hash: 40dd5ac0…   env_hash: 66c5d96c…
+  dataset_hash: e2bcdcc9…   harness_hash: 40dd5ac0…   env_hash: 66c5d96c…
   re-run the evidence yourself: ato bench run --dataset-file <your pinned jsonl> --models …
 ```
 
-Real run, real money (~$3), 12 real LiveCodeBench problems, contamination checked per-model
-against vendor-stated cutoffs (post-cutoff for the two rows tagged clean; the Claude rows'
-tasks predate their cutoffs and the table refuses to hide it). Three models tied; at n=12 the intervals overlap — so the router says so out loud and
-picks on price instead of pretending it can rank them. **That refusal to overclaim is the
+Real run, real money (~$19 across two battles), 49 real LiveCodeBench problems, contamination
+checked per-model against vendor-stated cutoffs (post-cutoff for the rows tagged clean; the
+Claude rows' tasks predate their cutoffs and the table refuses to hide it; fable's leg holds 35
+valid results — truncated by a billing cap, disclosed in the receipt). The intervals overlap, so the router says so out loud and picks on price instead of
+pretending it can rank them — while the paired McNemar test on shared tasks (fable never lost a
+discordant pair; p=0.031 over sonnet) already separates the leader route v2 will learn to declare. **That refusal to overclaim is the
 product.** Every scorecard records: pass-rate ± Wilson CI, a contamination-clean headline (task
 release dates vs vendor-stated training cutoffs, 32 models cited in `ato bench cutoffs`),
 cost/latency/tokens, sandboxed execution (network-off), and the dataset/harness/env hashes that
