@@ -118,8 +118,9 @@ DECISION:  claude-sonnet-4-6 (anthropic)
   re-run the evidence yourself: ato bench run --dataset-file <your pinned jsonl> --models …
 ```
 
-Real run, real money (~$3), 12 real LiveCodeBench problems from after the models' training
-cutoffs. Three models tied; at n=12 the intervals overlap — so the router says so out loud and
+Real run, real money (~$3), 12 real LiveCodeBench problems, contamination checked per-model
+against vendor-stated cutoffs (post-cutoff for the two rows tagged clean; the Claude rows'
+tasks predate their cutoffs and the table refuses to hide it). Three models tied; at n=12 the intervals overlap — so the router says so out loud and
 picks on price instead of pretending it can rank them. **That refusal to overclaim is the
 product.** Every scorecard records: pass-rate ± Wilson CI, a contamination-clean headline (task
 release dates vs vendor-stated training cutoffs, 32 models cited in `ato bench cutoffs`),
@@ -135,7 +136,9 @@ three problems fooled the public-test signal. Honest negatives are still receipt
 
 Advisory is free and local, always: `route explain` never dispatches, never reads a hosted
 leaderboard, and with zero local evidence it tells you to run `ato bench` — not to trust ours.
-Acting on routes automatically (`route apply`, continuous `route watch`) is ATO Pro.
+Acting on routes automatically is ATO Pro: `route apply` (ships today) dispatches the
+advisory's pick with the provenance stamped on the result; continuous `route watch` is the
+registered next gate.
 
 ---
 

@@ -57,7 +57,8 @@ it found a winner. This is what dogfooding a receipts system looks like:
    they are different measurements.
 3. **A response that hits the output cap mid-code-block loses its closing fence** — and our
    extractor was grading the markdown wreckage as Python, mis-scoring truncations as compile
-   failures. One problem (abc387_f) flipped from a false fail to a legitimate 43/43 pass after
+   failures. We caught this on an earlier January-2025 slice used while hardening the harness:
+   one AtCoder problem (abc387_f) flipped from a false fail to a legitimate 43/43 pass after
    the fix. The model had been right all along; the harness was wrong. If your harness can't
    confess that, it isn't a measurement instrument.
 
@@ -86,8 +87,8 @@ yourself.
 A closed router would have given you a model name. Ours gave you a decision *and the grounds to
 overturn it*. We think that's what routing infrastructure owes you.
 
-(Fun footnote in the receipts: every single model failed the same problem, #3763. When four
-frontier models agree something is hard, that's signal too.)
+(Fun footnote in the receipts: every single model failed the same problem — LiveCodeBench
+question id 3763. When four frontier models agree something is hard, that's signal too.)
 
 ## Coordination, measured instead of mystified
 
@@ -112,8 +113,8 @@ evidence system you only trust when it flatters you isn't one.
 Everything above is free and open source, because none of it is automation: run your own tests
 with your own keys, get transparent advisories, re-run anything. The line — locked from day one —
 is that **acting** on routes is paid: `ato route apply` (the advisory dispatched for you, with
-its provenance stamped on the result) shipped this week in ATO Pro, and continuous `route watch`
-is on its way. The free advisory is the decision authority either way; Pro just pulls the
+its provenance stamped on the result) shipped this week in ATO Pro; continuous `route watch` is the
+registered next gate. The free advisory is the decision authority either way; Pro just pulls the
 trigger you were already shown.
 
 Your keys. Your models. Your evidence. Decisions you can check.
