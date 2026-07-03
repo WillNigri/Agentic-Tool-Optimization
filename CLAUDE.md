@@ -10,7 +10,7 @@ Positioning as of v1.3.0 (The GUI Pivot): "the place where you create an agent, 
 apps/desktop/        # Tauri 2.x desktop app (Rust + React)
 packages/core/       # Shared types, token utils, config paths (no I/O)
 packages/db/         # Database abstraction (SQLite for desktop)
-services/mcp-server/ # Standalone MCP server for AI coding tools (stdio, 17 tools)
+services/mcp-server/ # Standalone MCP server for AI coding tools (stdio, 27 tools)
 ```
 
 ## Commands
@@ -47,7 +47,7 @@ Supported runtimes: Claude, Codex, OpenClaw (SSH), Hermes.
 - OpenClaw: `~/.openclaw/skills/`, workspace/skills/, AGENTS.md, SOUL.md, TOOLS.md ($OPENCLAW_HOME)
 - Hermes: `~/.hermes/skills/` (with category subdirs), SOUL.md, memories/
 
-## MCP Server Tools (17 total)
+## MCP Server Tools (27 total)
 
 **Agent dispatch:**
 - `list_agents` — All ATO agents + groups
@@ -133,7 +133,7 @@ Replaces chat-only PromptBar with an expandable bottom pane, two modes:
 
 ## Open Source vs Closed Source
 
-**Open source (this repo)**: Skills manager + marketplace, multi-agent runtime, subagents, **Create Agent wizard (v1.3.0)**, **MCP install UI (v1.3.0)**, **embedded terminal (v1.3.0)**, automation builder, cron scheduling, context visualizer, hooks, ATO MCP server (17 tools), config editor, command palette, i18n.
+**Open source (this repo)**: Skills manager + marketplace, multi-agent runtime, subagents, **Create Agent wizard (v1.3.0)**, **MCP install UI (v1.3.0)**, **embedded terminal (v1.3.0)**, automation builder, cron scheduling, context visualizer, hooks, ATO MCP server (27 tools), config editor, command palette, i18n.
 
 **Closed source (`ato-cloud`, paid)**: Real-time cron monitoring, silent failure detection, push notifications, usage analytics (cloud), cloud sync of agents + skills, team workspaces, MCP registry mirror, hosted LLM-as-judge evaluators, agent-trace upload + retention, cross-runtime config-change ledger, provider-key + provider-usage tracking, mesh-relay (paid-tier WebSocket router for laptop↔server dispatch), SSO + audit retention (Enterprise).
 

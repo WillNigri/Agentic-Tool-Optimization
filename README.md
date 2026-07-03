@@ -190,7 +190,7 @@ ato files-touched <run-id>          # cross-run lineage per file
 ato traces show <run-id>            # full transcript + tool-call audit
 ```
 
-### 5. MCP server — 17 tools, your coding agent drives ATO
+### 5. MCP server — 27 tools, your coding agent drives ATO
 
 Claude Code, Codex, Cursor — any MCP-aware runtime can drive ATO directly: `run_agent`, `list_agents`, `get_context_usage`, `get_usage_stats`, `get_mcp_status`, skill management, runtime health, agent logs, cache. The runtime calls into the cockpit instead of you opening tabs.
 
