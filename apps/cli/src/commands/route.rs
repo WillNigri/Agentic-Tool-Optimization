@@ -328,8 +328,8 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
         }
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
-        for line in &decision.paired_separations {
-            crate::output::emit_human(&format!("[paired] {}", line));
+        for sep in &decision.paired_separations {
+            crate::output::emit_human(&format!("[paired] {}", sep.note));
         }
         for line in &decision.paired_warnings {
             crate::output::emit_human(&format!("[paired ⚠] {}", line));
@@ -352,6 +352,21 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// One paired-test separation, machine-readable (claude R1 #5: JSON
+/// consumers shouldn't regex numbers out of English).
+#[derive(Debug, Clone, serde::Serialize)]
+struct PairedSeparation {
+    model: String,
+    provider: String,
+    versus: String,
+    common_tasks: u64,
+    front_wins: u64,
+    candidate_wins: u64,
+    p_value: f64,
+    holm_alpha: f64,
+    note: String,
+}
+
 /// The route decision with its full reasoning trail — everything the
 /// advisory and the JSON emit about HOW the winner was picked.
 #[derive(Debug, Clone)]
@@ -360,9 +375,9 @@ struct Decision {
     tie_broken_by_cost: bool,
     tie_note: Option<String>,
     /// Candidates removed from the indistinguishable set because the
-    /// front-runner beat them on a PAIRED test despite overlapping CIs.
-    /// Human-readable, one line each.
-    paired_separations: Vec<String>,
+    /// front-runner beat them on a PAIRED test despite overlapping CIs —
+    /// structured (machine-readable) plus a prose note.
+    paired_separations: Vec<PairedSeparation>,
     /// Paired-evidence disclosures that are NOT separations: front-runner
     /// promotions (a lower-point candidate pairedly beat the point leader
     /// — task subsets diverge, re-bench advised) and pairwise cycles.
@@ -404,10 +419,15 @@ fn pick_winner(
     let mut held_front: Vec<usize> = vec![front_idx];
     loop {
         let front = &eligible[front_idx];
-        let overlaps = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
+        // No CI-overlap requirement here (claude R1 #2): paired evidence on
+        // common tasks outranks unpaired intervals BY DOCTRINE — a
+        // non-overlapping candidate that pairedly beats the front is the
+        // strongest subset-divergence signal there is, and silently
+        // ignoring it would contradict the contract. Raw alpha: this is a
+        // sequential strongest-challenger search, not simultaneous
+        // inference (Holm applies in the separation pass below).
         let challenger = eligible.iter().enumerate().find(|(i, c)| {
             *i != front_idx
-                && overlaps(c)
                 && paired(front, c).is_some_and(|pc| {
                     pc.p_value < PAIRED_ALPHA && pc.b_only_wins > pc.a_only_wins
                 })
@@ -441,35 +461,74 @@ fn pick_winner(
     let overlaps_front = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
     let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
     let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
+    // Paired tests over the overlap set, corrected for multiple comparisons
+    // with Holm–Bonferroni (claude R1 #4): k-1 raw-alpha tests against the
+    // front would run a ~14-19% familywise false-separation rate at k=4.
+    // Holm: order the p-values ascending; p_(i) must clear alpha/(m-i) to
+    // stay significant, and the first miss ends the walk.
+    let is_front =
+        |c: &Candidate| c.model == front.model && c.provider == front.provider;
+    let mut tested: Vec<(usize, PairedComparison)> = eligible
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| overlaps_front(c) && !is_front(c))
+        .filter_map(|(i, c)| paired(&front, c).map(|pc| (i, pc)))
+        .collect();
+    tested.sort_by(|a, b| {
+        a.1.p_value
+            .partial_cmp(&b.1.p_value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let m = tested.len();
+    let mut separated_idx: Vec<usize> = Vec::new();
+    for (rank, (i, pc)) in tested.iter().enumerate() {
+        let holm_alpha = PAIRED_ALPHA / (m - rank) as f64;
+        if pc.p_value >= holm_alpha {
+            break; // Holm walk ends at the first non-significant p
+        }
+        let c = &eligible[*i];
+        if pc.a_only_wins > pc.b_only_wins {
+            paired_separations.push(PairedSeparation {
+                model: c.model.clone(),
+                provider: c.provider.clone(),
+                versus: front.model.clone(),
+                common_tasks: pc.common_tasks,
+                front_wins: pc.a_only_wins,
+                candidate_wins: pc.b_only_wins,
+                p_value: pc.p_value,
+                holm_alpha,
+                note: format!(
+                    "{} separated from {} by the paired test: on {} common tasks the \
+                     discordants went {}–{} to {} (exact McNemar p={:.3}, Holm-adjusted \
+                     alpha {:.4}) — overlapping CIs notwithstanding, the same-task \
+                     evidence decides.",
+                    c.model,
+                    front.model,
+                    pc.common_tasks,
+                    pc.a_only_wins,
+                    pc.b_only_wins,
+                    front.model,
+                    pc.p_value,
+                    holm_alpha
+                ),
+            });
+            separated_idx.push(*i);
+        } else {
+            // Candidate pairedly beats the settled front at Holm-corrected
+            // significance — only reachable after a promotion cycle stop.
+            paired_warnings.push(format!(
+                "{} pairedly beats the settled front {} (p={:.3}) but a promotion \
+                 cycle prevented it taking the front — cost tie-break proceeds with \
+                 both; re-bench all candidates on one run.",
+                c.model, front.model, pc.p_value
+            ));
+        }
+    }
     let mut tied: Vec<Candidate> = eligible
         .iter()
-        .filter(|c| {
-            if !overlaps_front(c) {
-                return false;
-            }
-            if c.model == front.model && c.provider == front.provider {
-                return true;
-            }
-            match paired(&front, c) {
-                Some(pc) if pc.p_value < PAIRED_ALPHA && pc.a_only_wins > pc.b_only_wins => {
-                    paired_separations.push(format!(
-                        "{} separated from {} by the paired test: on {} common tasks the \
-                         discordants went {}–{} to {} (exact McNemar p={:.3}) — overlapping \
-                         CIs notwithstanding, the same-task evidence decides.",
-                        c.model,
-                        front.model,
-                        pc.common_tasks,
-                        pc.a_only_wins,
-                        pc.b_only_wins,
-                        front.model,
-                        pc.p_value
-                    ));
-                    false
-                }
-                _ => true,
-            }
-        })
-        .cloned()
+        .enumerate()
+        .filter(|(i, c)| overlaps_front(c) && !separated_idx.contains(i))
+        .map(|(_, c)| c.clone())
         .collect();
     // "Broken by cost" is only claimed when cost/latency data EXISTS to break
     // it — an all-n/a tied set falls through to the point estimate and the
@@ -833,6 +892,57 @@ mod tests {
         assert!(d.paired_warnings.iter().any(|w| w.contains("CYCLE")));
         // deterministic outcome despite the cycle
         assert!(!d.winner.model.is_empty());
+    }
+
+    #[test]
+    fn non_overlapping_paired_winner_still_promotes() {
+        // claude R1 #2: a challenger whose CI does NOT overlap the leader's
+        // but who pairedly beats it must not be silently ignored — paired
+        // evidence outranks unpaired intervals by doctrine.
+        let eligible = vec![
+            cand("leader", 0.90, 0.80, 0.96, Some(0.02), None),
+            cand("outsider", 0.60, 0.45, 0.73, Some(0.15), None), // no CI overlap
+        ];
+        let f = paired_fn(vec![(("leader", "outsider"), paired(0, 9))]);
+        let d = pick_winner(&eligible, &f);
+        assert_eq!(d.winner.model, "outsider");
+        assert!(d.paired_warnings.iter().any(|w| w.contains("promoted")));
+        // The old leader's CI doesn't overlap the new front's — it is
+        // already CI-distinguishable, so no separation record is needed
+        // and it is simply outside the tie set.
+        assert!(d.paired_separations.is_empty());
+        assert!(d.tie_note.is_none());
+    }
+
+    #[test]
+    fn holm_correction_gates_marginal_separations() {
+        // Two marginal p=0.04 tests against the front: raw alpha would
+        // separate both, Holm (alpha/2 = 0.025 for the first) separates
+        // neither — the familywise rate is what route promises.
+        let eligible = vec![
+            cand("front", 0.85, 0.70, 0.94, Some(0.15), None),
+            cand("cheap1", 0.75, 0.60, 0.86, Some(0.02), None),
+            cand("cheap2", 0.74, 0.59, 0.85, Some(0.03), None),
+        ];
+        // paired(6,1) -> p = 2*(C(7,0)+C(7,1))/2^7 = 0.125? too big; use
+        // counts giving p just under 0.05 but over 0.025: (7,1) -> 2*(1+8)/256
+        // = 0.0703 too big; (8,1) -> 2*(1+9)/512 = 0.0391 ∈ (0.025, 0.05). ✓
+        let f = paired_fn(vec![
+            (("front", "cheap1"), paired(8, 1)),
+            (("front", "cheap2"), paired(8, 1)),
+        ]);
+        let d = pick_winner(&eligible, &f);
+        assert!(d.paired_separations.is_empty(), "Holm gates both marginals");
+        assert_eq!(d.winner.model, "cheap1"); // cost tie-break as before
+        // Single marginal test (m=1): raw alpha applies and separates.
+        let eligible2 = vec![
+            cand("front", 0.85, 0.70, 0.94, Some(0.15), None),
+            cand("cheap1", 0.75, 0.60, 0.86, Some(0.02), None),
+        ];
+        let f2 = paired_fn(vec![(("front", "cheap1"), paired(8, 1))]);
+        let d2 = pick_winner(&eligible2, &f2);
+        assert_eq!(d2.paired_separations.len(), 1);
+        assert_eq!(d2.winner.model, "front");
     }
 
     #[test]
