@@ -233,6 +233,7 @@ mod tests {
                 runtime_version: "Python 3.14.2".into(),
             },
             model_cutoff: None,
+            suite: None,
             totals: None,
             receipts,
         }

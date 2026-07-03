@@ -459,12 +459,19 @@ fn handle_suites(cmd: SuitesCommand, human: bool) {
                     std::process::exit(1);
                 }
             };
-            if resp.status().as_u16() == 402 {
-                eprintln!(
-                    "Curated suites are ATO Pro content. The free 15-task sample ships in the \
-                     repo (suites/ato-lcb-2025q1-sample.json). Upgrade: `ato pro enable`."
-                );
-                std::process::exit(1);
+            match resp.status().as_u16() {
+                200 => {}
+                402 => {
+                    eprintln!(
+                        "Curated suites are ATO Pro content. The free 15-task sample ships in the \
+                         repo (suites/ato-lcb-2025q1-sample.json). Upgrade: `ato pro enable`."
+                    );
+                    std::process::exit(1);
+                }
+                other => {
+                    eprintln!("suites list failed: HTTP {}", other);
+                    std::process::exit(1);
+                }
             }
             let body = resp.text().unwrap_or_default();
             if human {
@@ -517,14 +524,22 @@ fn handle_suites(cmd: SuitesCommand, human: bool) {
                 }
             }
             let body = resp.text().unwrap_or_default();
-            // Sanity: it must parse as a suite manifest before we write it —
-            // a proxy error page saved as a .json would poison --suite runs.
-            if serde_json::from_str::<serde_json::Value>(&body)
+            // Sanity: it must parse as a REAL suite manifest before we write
+            // it — a proxy error page saved as .json would poison --suite
+            // runs. Same required shape `ato_bench::load_suite` enforces:
+            // suite + version + non-empty task_ids.
+            let looks_like_manifest = serde_json::from_str::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|v| v.get("task_ids").cloned())
-                .is_none()
-            {
-                eprintln!("Response is not a suite manifest — refusing to save.");
+                .map(|v| {
+                    v.get("suite").and_then(|s| s.as_str()).is_some()
+                        && v.get("version").and_then(|s| s.as_str()).is_some()
+                        && v.get("task_ids")
+                            .and_then(|t| t.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                })
+                .unwrap_or(false);
+            if !looks_like_manifest {
+                eprintln!("Response is not a suite manifest (suite/version/task_ids required) — refusing to save.");
                 std::process::exit(1);
             }
             let dir = crate::db::home_dir().join(".ato").join("bench").join("suites");
