@@ -311,6 +311,8 @@ fn record_to_problem(
         // into a stdin-only run and flip its harness hash).
         func_name: if functional { func_name.clone() } else { None },
         starter_code: functional.then(|| rec.starter_code.clone()),
+        // Real count filled by the importer slice of unit C1 (Codex).
+        public_tests: 0,
         metadata,
     }))
 }
