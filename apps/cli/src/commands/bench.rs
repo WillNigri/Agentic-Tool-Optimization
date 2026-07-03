@@ -1200,9 +1200,14 @@ fn submit_receipt(args: SubmitArgs) -> Result<()> {
     if n == 0 {
         bail!("receipt has no scorable tasks — nothing to submit.");
     }
+    // Tasks GRADED (all receipts), not the headline denominator — the
+    // server's full-suite check must not punish the clean basis, whose
+    // denominator is legitimately smaller than the suite.
+    let graded_tasks = sc.receipts.len();
     let payload = serde_json::json!({
         "suite": suite.suite,
         "suite_version": suite.version,
+        "graded_tasks": graded_tasks,
         "model": sc.model,
         "provider": sc.provider,
         "dataset_hash": sc.dataset.hash(),
