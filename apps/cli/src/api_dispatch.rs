@@ -940,12 +940,41 @@ pub(crate) fn parse_response(
             })
             .unwrap_or_default();
         let usage = &payload["usage"];
+        // Cost-integrity probe (2026-07-03 console reconciliation): dump the
+        // RAW usage object so uncaptured billing fields are visible.
+        if std::env::var("ATO_DEBUG_USAGE").is_ok() {
+            eprintln!("[ATO_DEBUG_USAGE anthropic] {usage}");
+        }
         // Anthropic billing semantics: input_tokens, cache_creation_input_tokens,
         // and cache_read_input_tokens are SEPARATE billing classes.
         // input_tokens does NOT include the cache classes — total billed input:
         //   input_tokens * rate + cache_creation * 1.25 * rate + cache_read * 0.10 * rate
         let tokens_in = usage["input_tokens"].as_i64();
-        let tokens_out = usage["output_tokens"].as_i64();
+        // Field-presence IS the gate (codex R2 #3 asked for model gating):
+        // models that don't emit output_tokens_details.thinking_tokens no-op
+        // via unwrap_or(0); every model observed emitting it bills it
+        // additively — empirically proven 2026-07-03 against the Anthropic
+        // console for BOTH claude-fable-5 (140,599 billed out vs ~88k
+        // recorded, gap == thinking) and claude-sonnet-4-6 (198,825 vs
+        // ~152.5k). Extended-thinking-era models (sonnet 3.7 / opus 4)
+        // included thinking IN output_tokens but never emitted the details
+        // field, so they can't double-count here. If Anthropic ever ships a
+        // model emitting the field with INCLUSIVE semantics, reconcile one
+        // live call against the console (ATO_DEBUG_USAGE=1) before trusting
+        // recorded cost — that check is how this bug was found.
+        // Fable/Mythos-class usage adds output_tokens_details.thinking_tokens.
+        // Unlike OpenAI (whose completion_tokens_details.reasoning_tokens is a
+        // BREAKDOWN of completion_tokens), Anthropic bills thinking ADDITIVELY:
+        // usage.output_tokens EXCLUDES it. Verified 2026-07-03 by console
+        // reconciliation — billed output exceeded recorded output by exactly
+        // the thinking sum (~50k over the n=49 fable battle). tokens_out is
+        // billing-true (visible + thinking); the split is kept in
+        // reasoning_tokens for observability, mirroring the gemini
+        // thoughtsTokenCount treatment (v2.7.15).
+        let thinking_tokens = usage["output_tokens_details"]["thinking_tokens"].as_i64();
+        let tokens_out = usage["output_tokens"]
+            .as_i64()
+            .map(|out| out + thinking_tokens.unwrap_or(0));
         let cache_creation_tokens = usage["cache_creation_input_tokens"].as_i64();
         let cache_read_tokens = usage["cache_read_input_tokens"].as_i64();
         // Surface non-end_turn stop reasons as informational so the
@@ -969,7 +998,7 @@ pub(crate) fn parse_response(
             tokens_out,
             cache_creation_tokens,
             cache_read_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: thinking_tokens,
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
@@ -1093,6 +1122,13 @@ pub(crate) fn parse_response(
     // DeepSeek-reasoner uses the same OpenAI-compatible usage shape
     // with `completion_tokens_details.reasoning_tokens`. Record-only.
     let usage = &payload["usage"];
+    if std::env::var("ATO_DEBUG_USAGE").is_ok() {
+        eprintln!("[ATO_DEBUG_USAGE openai-ish] {usage}");
+        eprintln!(
+            "[ATO_DEBUG_USAGE openai-ish service_tier] {}",
+            payload["service_tier"]
+        );
+    }
     let tokens_in = usage["prompt_tokens"].as_i64();
     let tokens_out = usage["completion_tokens"].as_i64();
     // Reasoning tokens: informational breakdown of completion_tokens.

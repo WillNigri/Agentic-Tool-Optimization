@@ -26,7 +26,7 @@ use serde::Serialize;
 /// NULL as "$? (pricing missing)" specifically so this misses are
 /// visible rather than silently free.
 ///
-/// **Rates last verified: 2026-06-12.** Treat as estimates — vendor
+/// **Rates last verified: 2026-07-03 (Anthropic + gpt-5 rows).** Treat as estimates — vendor
 /// rates drift. Cross-check against the provider's own dashboard for
 /// billing-grade numbers. The `(0.30, 2.50)` Gemini 2.5 Flash entry,
 /// for example, came from Google AI Studio pricing as of 2026-05-16.
@@ -48,10 +48,19 @@ pub fn pricing_for_model(model: &str) -> Option<(f64, f64)> {
 ///   `cargo test -p ato-pricing write_generated_pricing_ts -- --ignored` (writes the file).
 /// Aliases (e.g. dated model ids) get their own row with the same rates.
 pub const MODEL_PRICES: &[(&str, f64, f64)] = &[
-    // ---- Anthropic ---- (opus-4-8 at the established Opus tier; adjust if Anthropic publishes new rates)
-    ("claude-opus-4-8", 15.0, 75.0),
-    ("claude-opus-4-7", 15.0, 75.0),
-    ("claude-opus-4-6", 15.0, 75.0),
+    // ---- Anthropic ---- verified 2026-07-03 against
+    // platform.claude.com/docs/en/about-claude/pricing. Opus 4.5+ dropped to
+    // $5/$25 (the old $15/$75 tier now applies only to deprecated Opus 4.1/4);
+    // our previous 15/75 rows were a 3x OVERcount for 4.6..4.8.
+    ("claude-fable-5", 10.0, 50.0),
+    ("claude-mythos-5", 10.0, 50.0),
+    ("claude-opus-4-8", 5.0, 25.0),
+    ("claude-opus-4-7", 5.0, 25.0),
+    ("claude-opus-4-6", 5.0, 25.0),
+    ("claude-opus-4-5", 5.0, 25.0),
+    // Sonnet 5 introductory $2/$10 through 2026-08-31, then $3/$15 —
+    // revisit on 2026-09-01 (vendor page states both).
+    ("claude-sonnet-5", 2.0, 10.0),
     ("claude-sonnet-4-6", 3.0, 15.0),
     ("claude-sonnet-4-5", 3.0, 15.0),
     ("claude-haiku-4-5", 1.0, 5.0),
@@ -529,8 +538,15 @@ mod tests {
     #[test]
     fn pricing_parity_contract() {
         let cases: &[(&str, f64, f64)] = &[
-            // Anthropic
-            ("claude-opus-4-7",  15.0, 75.0),
+            // Anthropic — re-pinned 2026-07-03 against
+            // platform.claude.com/docs/en/about-claude/pricing: Opus 4.5+
+            // is $5/$25 (old 15/75 was the deprecated Opus 4.1 tier);
+            // Fable/Mythos 5 added at $10/$50.
+            ("claude-fable-5",   10.0, 50.0),
+            ("claude-mythos-5",  10.0, 50.0),
+            ("claude-opus-4-8",   5.0, 25.0),
+            ("claude-opus-4-7",   5.0, 25.0),
+            ("claude-opus-4-6",   5.0, 25.0),
             ("claude-sonnet-4-6", 3.0, 15.0),
             ("claude-haiku-4-5",  1.0,  5.0),
             // OpenAI — these were the conflict points during merge

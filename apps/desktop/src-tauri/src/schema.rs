@@ -536,6 +536,14 @@ pub fn init_database(conn: &Connection) {
         [],
     );
     let _ = conn.execute("ALTER TABLE execution_logs ADD COLUMN billing_surface TEXT", []);
+
+    // Cost-integrity backfills (2026-07-03, PR #175) — mirrored from the CLI
+    // (apps/cli/src/db.rs open_readwrite) so desktop-only installs repair
+    // their history too; whichever surface opens the store first wins, the
+    // marker makes the other a no-op. Transactional: the marker commits
+    // only with the repaired rows, so a partial failure retries next open
+    // (codex R2 finding #2).
+    run_cost_integrity_backfills(conn);
     let _ = conn.execute("ALTER TABLE execution_logs ADD COLUMN provider_session_id TEXT", []);
     let _ = conn.execute(
         "ALTER TABLE execution_logs ADD COLUMN sequence_within_session INTEGER",
@@ -2598,5 +2606,137 @@ mod tests {
         assert_eq!(runs, 0, "loop_runs must cascade from loops");
         assert_eq!(steps, 0, "loop_run_steps must cascade from loop_runs");
         assert_eq!(scheds, 0, "loop_schedules must cascade from loops");
+    }
+}
+
+/// One-time, marker-gated repairs for the 2026-07-03 cost-integrity audit.
+/// v2 cost recompute: v1 skipped rows with non-NULL cache fields, but
+/// anthropic responses report cache_creation_input_tokens: 0 (Some(0)),
+/// excluding every anthropic row — combined with claude-fable-5 missing
+/// from the pricing registry, all fable spend showed NULL -> "$?" and $0
+/// in Insights. billing_surface backfill: API dispatches never stamped a
+/// surface, so Insights excluded them from API SPEND. Cannot recover
+/// thinking tokens old rows never recorded — those stay undercounted.
+pub(crate) fn run_cost_integrity_backfills(conn: &Connection) {
+    let marker_done = |key: &str| -> bool {
+        conn.query_row(
+            "SELECT 1 FROM ato_meta WHERE key = ?1",
+            rusqlite::params![key],
+            |_| Ok(true),
+        )
+        .unwrap_or(false)
+    };
+
+    if !marker_done("cost_recompute_v2") {
+        let candidates: Vec<(String, String, i64, i64, Option<i64>, Option<i64>)> = conn
+            .prepare(
+                "SELECT id, model, tokens_in, tokens_out,
+                        cache_creation_tokens, cache_read_tokens
+                   FROM execution_logs
+                  WHERE cost_usd_estimated IS NULL
+                    AND tokens_in IS NOT NULL
+                    AND tokens_out IS NOT NULL
+                    AND model IS NOT NULL
+                    AND model != ''",
+            )
+            .map(|mut stmt| {
+                stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
+                    ))
+                })
+                .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())
+                .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let all_ok = (|| -> rusqlite::Result<()> {
+            conn.execute_batch("BEGIN")?;
+            for (id, model, tin, tout, cc, cr) in &candidates {
+                let tc = ato_pricing::TokenClasses {
+                    tokens_in: *tin,
+                    tokens_out: *tout,
+                    cache_creation_in: *cc,
+                    cache_read_in: *cr,
+                };
+                if let Some(cost) = ato_pricing::cost_from_token_classes(model, &tc) {
+                    conn.execute(
+                        "UPDATE execution_logs SET cost_usd_estimated = ?1 WHERE id = ?2",
+                        rusqlite::params![cost, id],
+                    )?;
+                }
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v2', '1')",
+                [],
+            )?;
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if all_ok.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+
+    if !marker_done("billing_surface_backfill_v1") {
+        let all_ok = (|| -> rusqlite::Result<()> {
+            conn.execute_batch("BEGIN")?;
+            conn.execute(
+                "UPDATE execution_logs SET billing_surface = CASE
+                    WHEN runtime IN ('anthropic') THEN 'anthropic_api'
+                    WHEN runtime IN ('openai') THEN 'openai_api'
+                    WHEN runtime IN ('google', 'gemini-api') THEN 'gemini_api'
+                    WHEN runtime = 'claude' AND auth_mode = 'api_key' THEN 'anthropic_api'
+                    WHEN runtime = 'claude' AND auth_mode = 'subscription' THEN 'claude_code_subscription'
+                    WHEN runtime = 'codex' AND auth_mode = 'api_key' THEN 'openai_api'
+                    WHEN runtime = 'codex' AND auth_mode = 'subscription' THEN 'codex_cli_subscription'
+                    WHEN runtime = 'gemini' AND auth_mode = 'api_key' THEN 'gemini_api'
+                    WHEN runtime = 'gemini' AND auth_mode = 'subscription' THEN 'gemini_cli_subscription'
+                    WHEN runtime = 'ollama' THEN 'ollama_local'
+                    ELSE billing_surface
+                 END
+                 WHERE billing_surface IS NULL",
+                [],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('billing_surface_backfill_v1', '1')",
+                [],
+            )?;
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if all_ok.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+/// Map (runtime-or-provider-slug, auth_mode) -> canonical billing_surface.
+/// Single desktop-side source of truth for the vocabulary shared with the
+/// CLI (apps/cli/src/byok.rs billing_surface_for) and pinned in
+/// commands/subagent.rs BILLING_SURFACE_VOCAB. Consumers: active_runs
+/// mirror_begin, persist_execution_log passive fallback, and the two
+/// prompt_api_provider INSERT sites — all must agree or rows fall into
+/// the "unknown" bucket that Insights excludes from API SPEND (the
+/// 2026-07-03 cost-integrity bug).
+pub(crate) fn billing_surface_for_runtime_auth(
+    runtime: &str,
+    auth_mode: Option<&str>,
+) -> Option<&'static str> {
+    match (runtime, auth_mode) {
+        ("claude", Some("api_key")) | ("anthropic", Some("api_key")) => Some("anthropic_api"),
+        ("claude", Some("subscription")) => Some("claude_code_subscription"),
+        ("codex", Some("api_key")) | ("openai", Some("api_key")) => Some("openai_api"),
+        ("codex", Some("subscription")) => Some("codex_cli_subscription"),
+        ("gemini", Some("api_key"))
+        | ("google", Some("api_key"))
+        | ("gemini-api", Some("api_key")) => Some("gemini_api"),
+        ("gemini", Some("subscription")) => Some("gemini_cli_subscription"),
+        ("ollama", _) => Some("ollama_local"),
+        _ => None,
     }
 }

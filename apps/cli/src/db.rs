@@ -264,6 +264,16 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
         );
     }
 
+    // Cost-integrity (2026-07-03) — billing_surface was a desktop-only
+    // column (passive observation); CLI-only installs never created it and
+    // CLI dispatch INSERTs never wrote it, so every API dispatch fell into
+    // the "unknown" bucket that Insights excludes from API SPEND. Create
+    // the column here too (silent no-op when the desktop migrated first).
+    let _ = conn.execute(
+        "ALTER TABLE execution_logs ADD COLUMN billing_surface TEXT",
+        [],
+    );
+
     // ato_meta: tiny key/value table for migration markers.
     let _ = conn.execute(
         "CREATE TABLE IF NOT EXISTS ato_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -336,6 +346,117 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
             "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v1', '1')",
             [],
         );
+    }
+
+    // cost_recompute_v2 (2026-07-03 cost-integrity audit) — v1 skipped any
+    // row with a non-NULL cache field, but Anthropic responses report
+    // cache_creation_input_tokens: 0 (Some(0), not NULL), so every anthropic
+    // row was excluded. Combined with claude-fable-5 missing from the pricing
+    // registry, all fable API spend showed as NULL → "$? (pricing missing)"
+    // and $0 in Insights. This pass fills NULL costs for ALL rows, pricing
+    // cache classes properly. It cannot recover thinking tokens that old
+    // rows never recorded — those stay undercounted; only rows written after
+    // the thinking-capture fix are billing-true.
+    let v2_done: bool = conn
+        .query_row(
+            "SELECT 1 FROM ato_meta WHERE key = 'cost_recompute_v2'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !v2_done {
+        let candidates: Vec<(String, String, i64, i64, Option<i64>, Option<i64>)> = conn
+            .prepare(
+                "SELECT id, model, tokens_in, tokens_out,
+                        cache_creation_tokens, cache_read_tokens
+                   FROM execution_logs
+                  WHERE cost_usd_estimated IS NULL
+                    AND tokens_in IS NOT NULL
+                    AND tokens_out IS NOT NULL
+                    AND model IS NOT NULL
+                    AND model != ''",
+            )
+            .map(|mut stmt| {
+                stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?, r.get::<_, i64>(3)?,
+                        r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(5)?))
+                })
+                .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())
+                .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        // Transactional so the marker commits only alongside the repaired
+        // rows — a partial failure rolls back and retries on the next
+        // open instead of stranding half-repaired history (codex R2 #2).
+        let repaired = (|| -> rusqlite::Result<()> {
+            conn.execute_batch("BEGIN")?;
+            for (id, model, tin, tout, cc, cr) in &candidates {
+                let tc = ato_pricing::TokenClasses {
+                    tokens_in: *tin,
+                    tokens_out: *tout,
+                    cache_creation_in: *cc,
+                    cache_read_in: *cr,
+                };
+                if let Some(cost) = ato_pricing::cost_from_token_classes(model, &tc) {
+                    conn.execute(
+                        "UPDATE execution_logs SET cost_usd_estimated = ?1 WHERE id = ?2",
+                        rusqlite::params![cost, id],
+                    )?;
+                }
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v2', '1')",
+                [],
+            )?;
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if repaired.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+
+    // billing_surface_backfill_v1 (2026-07-03) — stamp historical rows so
+    // pre-fix dispatches count in the Insights API/subscription split. Same
+    // mapping as byok::billing_surface_for; rows that match no arm keep NULL.
+    let bf_done: bool = conn
+        .query_row(
+            "SELECT 1 FROM ato_meta WHERE key = 'billing_surface_backfill_v1'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !bf_done {
+        let bf = (|| -> rusqlite::Result<()> {
+            conn.execute_batch("BEGIN")?;
+            conn.execute(
+                "UPDATE execution_logs SET billing_surface = CASE
+                WHEN runtime IN ('anthropic') THEN 'anthropic_api'
+                WHEN runtime IN ('openai') THEN 'openai_api'
+                WHEN runtime IN ('google', 'gemini-api') THEN 'gemini_api'
+                WHEN runtime = 'claude' AND auth_mode = 'api_key' THEN 'anthropic_api'
+                WHEN runtime = 'claude' AND auth_mode = 'subscription' THEN 'claude_code_subscription'
+                WHEN runtime = 'codex' AND auth_mode = 'api_key' THEN 'openai_api'
+                WHEN runtime = 'codex' AND auth_mode = 'subscription' THEN 'codex_cli_subscription'
+                WHEN runtime = 'gemini' AND auth_mode = 'api_key' THEN 'gemini_api'
+                WHEN runtime = 'gemini' AND auth_mode = 'subscription' THEN 'gemini_cli_subscription'
+                WHEN runtime = 'ollama' THEN 'ollama_local'
+                ELSE billing_surface
+             END
+             WHERE billing_surface IS NULL",
+                [],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('billing_surface_backfill_v1', '1')",
+                [],
+            )?;
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if bf.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
     }
 
     // v2.16 PR-3 — repo_root column on missions (per_agent_worktree

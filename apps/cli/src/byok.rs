@@ -178,6 +178,34 @@ pub fn resolve_auth_mode(db_path: &Path, runtime_name: &str) -> Option<&'static 
     }
 }
 
+/// Canonical billing_surface for a dispatch row, derived from the
+/// (runtime, auth_mode) pair. Vocabulary mirrors schema.rs:529 +
+/// commands/subagent.rs BILLING_SURFACE_VOCAB — anything else renders
+/// as "Other"/excluded in the cost-split UI, which is how the entire
+/// 2026-07 bench spend ($14+) vanished from Insights: api dispatches
+/// wrote NULL here. None for runtimes with no billing concept
+/// (hermes / openclaw / unknown remotes).
+pub fn billing_surface_for(
+    runtime_name: &str,
+    auth_mode: Option<&str>,
+) -> Option<&'static str> {
+    match (runtime_name, auth_mode) {
+        // API-provider slugs (direct HTTP dispatch) — always API billing.
+        ("anthropic", _) => Some("anthropic_api"),
+        ("openai", _) => Some("openai_api"),
+        ("google" | "gemini-api", _) => Some("gemini_api"),
+        // CLI runtimes: split by the auth path the dispatch actually took.
+        ("claude", Some("api_key")) => Some("anthropic_api"),
+        ("claude", Some("subscription")) => Some("claude_code_subscription"),
+        ("codex", Some("api_key")) => Some("openai_api"),
+        ("codex", Some("subscription")) => Some("codex_cli_subscription"),
+        ("gemini", Some("api_key")) => Some("gemini_api"),
+        ("gemini", Some("subscription")) => Some("gemini_cli_subscription"),
+        ("ollama", _) => Some("ollama_local"),
+        _ => None,
+    }
+}
+
 /// Convenience: set the env var if BYOK applies. Most callers want
 /// `byok_env_value` instead so they can capture the key for redaction.
 #[allow(dead_code)] // kept for callers that don't need to redact stderr

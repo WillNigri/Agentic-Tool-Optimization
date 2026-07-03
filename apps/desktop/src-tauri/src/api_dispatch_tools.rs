@@ -815,7 +815,16 @@ impl Conversation {
         match provider.flavor {
             "anthropic" => {
                 let u = &payload["usage"];
-                (u["input_tokens"].as_i64(), u["output_tokens"].as_i64())
+                // Fable/Mythos-class: output_tokens EXCLUDES additive
+                // output_tokens_details.thinking_tokens (billed at the
+                // output rate). Billing-true sum, anchored on
+                // output_tokens like the gemini arm below.
+                let tokens_out = u["output_tokens"].as_i64().map(|out| {
+                    out + u["output_tokens_details"]["thinking_tokens"]
+                        .as_i64()
+                        .unwrap_or(0)
+                });
+                (u["input_tokens"].as_i64(), tokens_out)
             }
             "gemini" => {
                 // v2.7.15 — include thoughtsTokenCount. Gemini 2.5

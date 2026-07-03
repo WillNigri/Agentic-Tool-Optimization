@@ -1828,7 +1828,9 @@ pub(crate) fn persist_execution_log(
     // default 'active' kind + NULL billing_surface; passive watcher
     // rows pass an ObservationTag with full attribution.
     let dispatch_kind: &str = observation.map(|o| o.dispatch_kind).unwrap_or("active");
-    let billing_surface: Option<&str> = observation.and_then(|o| o.billing_surface);
+    let billing_surface: Option<&str> = observation
+        .and_then(|o| o.billing_surface)
+        .or_else(|| crate::schema::billing_surface_for_runtime_auth(runtime, auth_mode));
     let provider_session_id: Option<&str> = observation.and_then(|o| o.provider_session_id);
     let sequence_within_session: Option<i64> = observation.and_then(|o| o.sequence_within_session);
     // Model A attribution — stamp the main desktop dispatch path too
@@ -2256,9 +2258,11 @@ pub async fn prompt_api_provider(
             // log row just doesn't exist, and the user sees why.
             let machine_id_val = crate::schema::machine_id(&write_conn);
             let member_id_val = crate::schema::member_id(&write_conn);
+            let billing_surface =
+                crate::schema::billing_surface_for_runtime_auth(provider.slug, Some("api_key"));
             if let Err(e) = write_conn.execute(
-                "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, tool_calls_count, tool_calls_summary, model, auth_mode, retry_count, attempt_summary, cache_creation_tokens, cache_read_tokens, reasoning_tokens, initiator_kind, client_surface, initiator_id, member_id, machine_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'human', 'desktop', NULL, ?21, ?22)",
+                "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, tool_calls_count, tool_calls_summary, model, auth_mode, billing_surface, retry_count, attempt_summary, cache_creation_tokens, cache_read_tokens, reasoning_tokens, initiator_kind, client_surface, initiator_id, member_id, machine_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 'human', 'desktop', NULL, ?22, ?23)",
                 rusqlite::params![
                     id,
                     provider.slug,
@@ -2275,6 +2279,7 @@ pub async fn prompt_api_provider(
                     tool_calls_summary,
                     o.model_used,
                     "api_key",
+                    billing_surface,
                     o.retry_count,
                     o.attempt_summary_json.as_ref(),
                     o.cache_creation_tokens,
@@ -2318,9 +2323,11 @@ pub async fn prompt_api_provider(
             let cost_usd_opt: Option<f64> = cost_usd;
             let machine_id_val = crate::schema::machine_id(&write_conn);
             let member_id_val = crate::schema::member_id(&write_conn);
+            let billing_surface =
+                crate::schema::billing_surface_for_runtime_auth(provider.slug, Some("api_key"));
             if let Err(write_err) = write_conn.execute(
-                "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, model, auth_mode, initiator_kind, client_surface, initiator_id, member_id, machine_id)
-                 VALUES (?1, ?2, ?3, NULL, ?4, 0, 0, 'error', ?5, NULL, NULL, ?6, ?7, ?8, ?9, 'human', 'desktop', NULL, ?10, ?11)",
+                "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, model, auth_mode, billing_surface, initiator_kind, client_surface, initiator_id, member_id, machine_id)
+                 VALUES (?1, ?2, ?3, NULL, ?4, 0, 0, 'error', ?5, NULL, NULL, ?6, ?7, ?8, ?9, ?10, 'human', 'desktop', NULL, ?11, ?12)",
                 rusqlite::params![
                     id,
                     provider.slug,
@@ -2331,6 +2338,7 @@ pub async fn prompt_api_provider(
                     cost_usd_opt,
                     requested_model,
                     "api_key",
+                    billing_surface,
                     member_id_val,
                     machine_id_val,
                 ],

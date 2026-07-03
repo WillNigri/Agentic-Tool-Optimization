@@ -449,8 +449,14 @@ pub fn compute_cost_recommendations_local(
 // ─── v2.6 PR-A — billing-surface summary ─────────────────────────────
 //
 // Powers the "Last 7 days at a glance" header card and the
-// by-billing-surface group-by toggle in CostBenchmarksPanel. Two
-// numbers the user actually cares about:
+// by-billing-surface group-by toggle in CostBenchmarksPanel. The
+// persisted `billing_surface` column is authoritative when present,
+// but active rows from older desktop builds can have it NULL (or
+// the literal "unknown") while still carrying `auth_mode`. In those
+// cases we fall back to the same `(runtime, auth_mode)` mapping the
+// active-dispatch writer uses, so API spend doesn't disappear just
+// because the row predates the stamp fix. Two numbers the user
+// actually cares about:
 //   - subscription hours: how long the user has *been on* CLIs that
 //     bill by month, not by token. Drawn from `duration_ms` on rows
 //     where billing_surface is *_subscription.
@@ -506,9 +512,19 @@ pub fn compute_billing_surface_summary(
     let mut stmt = conn
         .prepare(
             "SELECT \
-                COALESCE(billing_surface, 'unknown') AS surface, \
+                CASE \
+                    WHEN billing_surface IS NOT NULL AND billing_surface != 'unknown' THEN billing_surface \
+                    WHEN auth_mode = 'api_key' AND runtime IN ('claude', 'anthropic') THEN 'anthropic_api' \
+                    WHEN auth_mode = 'api_key' AND runtime IN ('codex', 'openai') THEN 'openai_api' \
+                    WHEN auth_mode = 'api_key' AND runtime IN ('gemini', 'google', 'gemini-api') THEN 'gemini_api' \
+                    WHEN auth_mode = 'subscription' AND runtime = 'claude' THEN 'claude_code_subscription' \
+                    WHEN auth_mode = 'subscription' AND runtime = 'codex' THEN 'codex_cli_subscription' \
+                    WHEN auth_mode = 'subscription' AND runtime = 'gemini' THEN 'gemini_cli_subscription' \
+                    WHEN runtime = 'ollama' THEN 'ollama_local' \
+                    ELSE 'unknown' \
+                END                                  AS surface, \
                 COALESCE(dispatch_kind, 'active')    AS kind, \
-                COUNT(*)                              AS runs, \
+                COUNT(*)                             AS runs, \
                 COALESCE(SUM(tokens_in), 0)          AS t_in, \
                 COALESCE(SUM(tokens_out), 0)         AS t_out, \
                 COALESCE(SUM(cost_usd_estimated), 0) AS cost, \
@@ -548,8 +564,8 @@ pub fn compute_billing_surface_summary(
     let mut total_runs: i64 = 0;
     for row in &rows {
         total_runs += row.runs;
-        let is_subscription = row.billing_surface.ends_with("_subscription")
-            || row.billing_surface == "ollama_local";
+        let is_subscription =
+            row.billing_surface.ends_with("_subscription") || row.billing_surface == "ollama_local";
         if is_subscription {
             subscription_seconds += row.duration_seconds;
         } else if row.billing_surface != "unknown" {
@@ -582,4 +598,69 @@ pub fn compute_billing_surface_summary(
         total_runs,
         source: "local".to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_in_memory() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        crate::schema::init_database(&conn);
+        conn
+    }
+
+    #[test]
+    fn billing_surface_summary_falls_back_from_unknown_and_null() {
+        let conn = init_in_memory();
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute(
+            "INSERT INTO execution_logs (
+                id, runtime, status, created_at, auth_mode, billing_surface, cost_usd_estimated, duration_ms
+             ) VALUES (
+                'api-null', 'claude', 'success', ?1, 'api_key', NULL, 1.25, 1000
+             )",
+            rusqlite::params![&now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO execution_logs (
+                id, runtime, status, created_at, auth_mode, billing_surface, cost_usd_estimated, duration_ms
+             ) VALUES (
+                'sub-unknown', 'codex', 'success', ?1, 'subscription', 'unknown', 0.00, 7200000
+             )",
+            rusqlite::params![&now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO execution_logs (
+                id, runtime, status, created_at, auth_mode, billing_surface, cost_usd_estimated, duration_ms
+             ) VALUES (
+                'truly-unknown', 'openclaw', 'success', ?1, NULL, NULL, 9.99, 5000
+             )",
+            rusqlite::params![&now],
+        )
+        .unwrap();
+
+        let summary = compute_billing_surface_summary(&conn, 7).expect("billing summary");
+
+        assert!((summary.api_spend_usd - 1.25).abs() < 0.000_001);
+        assert!((summary.subscription_hours - 2.0).abs() < 0.000_001);
+        assert_eq!(summary.total_runs, 3);
+
+        assert!(summary.rows.iter().any(|row| {
+            row.billing_surface == "anthropic_api"
+                && row.runs == 1
+                && (row.cost_usd - 1.25).abs() < 0.000_001
+        }));
+        assert!(summary
+            .rows
+            .iter()
+            .any(|row| { row.billing_surface == "codex_cli_subscription" && row.runs == 1 }));
+        assert!(summary
+            .rows
+            .iter()
+            .any(|row| { row.billing_surface == "unknown" && row.runs == 1 }));
+    }
 }
