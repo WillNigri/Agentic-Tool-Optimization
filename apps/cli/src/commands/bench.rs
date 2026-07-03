@@ -418,6 +418,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 match c.origin {
                     CutoffOrigin::User => "user-supplied".to_string(),
                     CutoffOrigin::Registry => format!("vendor-stated {}", c.kind),
+                    CutoffOrigin::Derived => c.kind.clone(),
                 }
             ),
             None => eprintln!(
@@ -549,15 +550,23 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 .map(|c| c.as_ref().map(|i| i.cutoff.as_str()))
                 .collect::<Vec<_>>(),
         );
-        let any_user = member_cutoffs
+        // A combined cutoff is a DERIVED value — recording it as Registry
+        // ("vendor-stated") or User would corrupt the audit trail (codex R2).
+        // The derivation inputs travel in `source`.
+        let derivation: Vec<String> = recipe
+            .members()
             .iter()
-            .flatten()
-            .any(|c| c.origin == CutoffOrigin::User);
+            .zip(member_cutoffs.iter())
+            .map(|(m, c)| match c {
+                Some(i) => format!("{m}={} ({:?})", i.cutoff, i.origin),
+                None => format!("{m}=unknown"),
+            })
+            .collect();
         let cutoff_info = combined.map(|cutoff| ModelCutoffInfo {
             cutoff,
             kind: "latest-of-members".into(),
-            source: String::new(),
-            origin: if any_user { CutoffOrigin::User } else { CutoffOrigin::Registry },
+            source: format!("derived from: {}", derivation.join(", ")),
+            origin: CutoffOrigin::Derived,
         });
 
         eprintln!(
@@ -816,6 +825,10 @@ fn print_scorecard(sc: &Scorecard, totals: &DispatchTotals) {
             CutoffOrigin::User => println!("cutoff:    {} (user-supplied)", c.cutoff),
             CutoffOrigin::Registry => println!(
                 "cutoff:    {} (vendor-stated {})  source: {}",
+                c.cutoff, c.kind, c.source
+            ),
+            CutoffOrigin::Derived => println!(
+                "cutoff:    {} ({}; {})",
                 c.cutoff, c.kind, c.source
             ),
         },

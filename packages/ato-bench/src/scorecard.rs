@@ -62,6 +62,10 @@ pub struct Scorecard {
 pub enum CutoffOrigin {
     Registry,
     User,
+    /// Computed from other cutoffs (e.g. an orchestration's latest-of-members
+    /// combine) — neither vendor-stated nor operator-supplied. The `source`
+    /// field carries the derivation inputs.
+    Derived,
 }
 
 /// The cutoff actually applied to a run, carried on the scorecard for audit.
