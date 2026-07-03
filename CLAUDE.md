@@ -47,7 +47,7 @@ Supported runtimes: Claude, Codex, OpenClaw (SSH), Hermes.
 - OpenClaw: `~/.openclaw/skills/`, workspace/skills/, AGENTS.md, SOUL.md, TOOLS.md ($OPENCLAW_HOME)
 - Hermes: `~/.hermes/skills/` (with category subdirs), SOUL.md, memories/
 
-## MCP Server Tools (65 total — the 17 core tools are listed below; observation, methodology, runtimes, posts, sessions and operations modules register the rest — count them: `grep -c "server.tool(" services/mcp-server/src/tools/*.ts`)
+## MCP Server Tools (65 total — the 17 core tools are listed below; observation, methodology, runtimes, posts, sessions and operations modules register the rest — count them: `grep -o "server.tool(" services/mcp-server/src/tools/*.ts | wc -l`)
 
 **Agent dispatch:**
 - `list_agents` — All ATO agents + groups
