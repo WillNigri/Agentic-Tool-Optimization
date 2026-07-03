@@ -524,23 +524,20 @@ fn handle_suites(cmd: SuitesCommand, human: bool) {
                 }
             }
             let body = resp.text().unwrap_or_default();
-            // Sanity: it must parse as a REAL suite manifest before we write
-            // it — a proxy error page saved as .json would poison --suite
-            // runs. Same required shape `ato_bench::load_suite` enforces:
-            // suite + version + non-empty task_ids.
-            let looks_like_manifest = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .map(|v| {
-                    v.get("suite").and_then(|s| s.as_str()).is_some()
-                        && v.get("version").and_then(|s| s.as_str()).is_some()
-                        && v.get("task_ids")
-                            .and_then(|t| t.as_array())
-                            .is_some_and(|a| !a.is_empty())
-                })
-                .unwrap_or(false);
-            if !looks_like_manifest {
-                eprintln!("Response is not a suite manifest (suite/version/task_ids required) — refusing to save.");
-                std::process::exit(1);
+            // Sanity: it must deserialize into the SHARED manifest type before
+            // we write it — a proxy error page saved as .json would poison
+            // --suite runs. No hand-rolled shape checks to drift out of sync:
+            // this is literally the type `ato bench run --suite` will parse.
+            match serde_json::from_str::<ato_bench::SuiteManifest>(&body) {
+                Ok(m) if !m.task_ids.is_empty() => {}
+                Ok(_) => {
+                    eprintln!("Suite manifest has an empty task_ids list — refusing to save.");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("Response is not a suite manifest ({e}) — refusing to save.");
+                    std::process::exit(1);
+                }
             }
             let dir = crate::db::home_dir().join(".ato").join("bench").join("suites");
             if let Err(e) = fs::create_dir_all(&dir) {
