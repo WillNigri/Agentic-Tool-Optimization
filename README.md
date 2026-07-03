@@ -109,10 +109,10 @@ DECISION:  claude-sonnet-4-6 (anthropic)
            ⚠ gemini-3-flash-preview, gpt-5, claude-fable-5 overlap the front-runner's
              95% CI (accuracy cannot honestly separate them) — chosen by cost, then latency.
 
-    claude-fable-5           85.7%  CI [70.6%, 93.7%]  (30/35)  $0.099/task   25s/task
+    claude-fable-5           85.7%  CI [70.6%, 93.7%]  (30/35)  $0.152/task   25s/task
     gpt-5                    79.6%  CI [66.4%, 88.5%]  (39/49, contamination-clean)  $0.056/task   93s/task
     gemini-3-flash-preview   73.5%  CI [59.7%, 83.8%]  (36/49, contamination-clean)  $0.040/task   50s/task
-    claude-sonnet-4-6        69.4%  CI [55.5%, 80.5%]  (34/49)  $0.021/task   19s/task
+    claude-sonnet-4-6        69.4%  CI [55.5%, 80.5%]  (34/49)  $0.028/task   19s/task
 
   dataset_hash: e2bcdcc9…   harness_hash: 40dd5ac0…   env_hash: 66c5d96c…
   re-run the evidence yourself: ato bench run --dataset-file <your pinned jsonl> --models …
