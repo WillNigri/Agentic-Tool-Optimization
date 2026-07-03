@@ -76,6 +76,15 @@ pub struct Sampling {
     pub max_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Dispatch channel when it is NOT a direct API call. `None` (absent —
+    /// legacy hashes preserved) = direct API with the declared parameters
+    /// honored. `Some("subscription_cli")` = the model ran through a
+    /// vendor CLI on a subscription: sampling parameters and output caps
+    /// are NOT honored, and the model version is whatever the CLI reports.
+    /// Serialized when present → a different harness hash, because an
+    /// uncontrolled-channel run IS a different measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// One attempt per task is the code-exec default; >1 is opt-in for
     /// nondeterminism studies.
     pub attempts: u32,
@@ -92,6 +101,7 @@ impl Default for Sampling {
             top_p: None,
             max_tokens: None,
             seed: None,
+            channel: None,
             attempts: 1,
         }
     }
@@ -588,5 +598,37 @@ mod tests {
         assert_eq!(s.attempts, 1);
         assert_eq!(s.temperature, Some(0.0));
         assert!(s.seed.is_none());
+    }
+
+    #[test]
+    fn subscription_channel_hashes_differently_and_none_preserves_legacy() {
+        let api = Sampling::default();
+        let sub = Sampling {
+            channel: Some("subscription_cli".to_string()),
+            ..Sampling::default()
+        };
+        let h = |s: &Sampling| {
+            let mut cfg = HarnessConfig {
+                system_prompt: None,
+                prompt_wrapper: "{{problem}}".into(),
+                prompt_wrapper_functional: None,
+                functional_driver: None,
+                stop_tokens: vec![],
+                sampling: Sampling::default(),
+                grader: crate::grader::GraderConfig::default(),
+            };
+            cfg.sampling = s.clone();
+            cfg.hash()
+        };
+        // an uncontrolled-channel run IS a different measurement
+        assert_ne!(h(&api), h(&sub));
+        // channel: None must serialize ABSENT — byte-identical JSON to a
+        // pre-channel-field Sampling, so every legacy harness hash is
+        // preserved.
+        let json = serde_json::to_string(&api).unwrap();
+        assert!(!json.contains("channel"));
+        // and the round-trip keeps the distinction
+        let back: Sampling = serde_json::from_str(&serde_json::to_string(&sub).unwrap()).unwrap();
+        assert_eq!(back.channel.as_deref(), Some("subscription_cli"));
     }
 }
