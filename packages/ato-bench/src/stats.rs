@@ -78,17 +78,21 @@ pub fn mcnemar_exact_p(b: u64, c: u64) -> f64 {
         return 1.0;
     }
     let k = b.min(c);
-    // Cumulative binomial tail at p=1/2, computed with iterative C(n,i)
-    // to stay exact in f64 for the small n this harness sees.
-    let mut coef = 1.0_f64; // C(n, 0)
+    // Cumulative binomial tail at p=1/2, accumulated in LOG space: each
+    // term is exp(ln C(n,i) - n·ln2) ∈ (0,1], so the sum never overflows —
+    // a direct C(n,i)/2^n formulation dies at n>1023 (2^n → inf → p → 0,
+    // i.e. spurious significance on huge task sets). Identical to the
+    // direct computation within f64 rounding for the small n bench sees.
+    let ln2n = n as f64 * std::f64::consts::LN_2;
+    let mut ln_coef = 0.0_f64; // ln C(n, 0)
     let mut tail = 0.0_f64;
     for i in 0..=k {
         if i > 0 {
-            coef = coef * (n - i + 1) as f64 / i as f64;
+            ln_coef += ((n - i + 1) as f64 / i as f64).ln();
         }
-        tail += coef;
+        tail += (ln_coef - ln2n).exp();
     }
-    let p = 2.0 * tail / 2.0_f64.powi(n as i32);
+    let p = 2.0 * tail;
     p.min(1.0)
 }
 
@@ -198,6 +202,12 @@ mod tests {
         assert_eq!(mcnemar_exact_p(4, 4), 1.0);
         // the n=49 battle pair that motivated route v2
         assert!(mcnemar_exact_p(7, 0) < 0.05);
+        // log-space stability: n=b+c > 1023 must neither overflow nor
+        // collapse to spurious significance — balanced discordants stay ~1.
+        let p_huge_balanced = mcnemar_exact_p(1000, 1000);
+        assert!(p_huge_balanced > 0.9 && p_huge_balanced <= 1.0);
+        // and a real large-n imbalance is still detected
+        assert!(mcnemar_exact_p(700, 300) < 1e-6);
     }
 
     #[test]
