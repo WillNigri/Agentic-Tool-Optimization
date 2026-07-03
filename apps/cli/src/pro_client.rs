@@ -120,3 +120,31 @@ pub fn delegate_capture(
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
+
+
+/// Authed JSON POST to a Pro gateway endpoint (server-side tier gate — a
+/// 402 comes back with the upgrade path, this client adds no gating of
+/// its own). Returns the response body on 2xx.
+pub fn post_pro_json(path: &str, payload: &serde_json::Value) -> anyhow::Result<String> {
+    let token = crate::commands::pro::read_token()
+        .ok_or_else(|| anyhow::anyhow!("Not signed in. Run `ato login` first."))?;
+    let client = crate::commands::pro::http_client()
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let url = format!("{}{}", crate::commands::pro::api_base(), path);
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(payload)
+        .send()
+        .map_err(|e| anyhow::anyhow!("POST {url}: {e}"))?;
+    let status = resp.status().as_u16();
+    let body = resp.text().unwrap_or_default();
+    match status {
+        200..=299 => Ok(body),
+        402 => anyhow::bail!(
+            "This is ATO Pro content — submitting to the hosted leaderboard requires a \
+             Pro subscription (`ato pro enable`). Reading the board is free."
+        ),
+        other => anyhow::bail!("POST {url} failed: HTTP {other}: {body}"),
+    }
+}

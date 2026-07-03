@@ -9,20 +9,20 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
 
-fn cloud_base() -> String {
+pub(crate) fn cloud_base() -> String {
     std::env::var("ATO_CLOUD_URL")
         .unwrap_or_else(|_| "https://api.agentictool.ai".to_string())
         .trim_end_matches('/')
         .to_string()
 }
 fn checkout_url() -> String { format!("{}/pro/checkout?source=cli", cloud_base()) }
-fn api_base() -> String { format!("{}/api", cloud_base()) }
+pub(crate) fn api_base() -> String { format!("{}/api", cloud_base()) }
 
 fn auth_file_path() -> PathBuf {
     crate::db::home_dir().join(".ato").join("auth.json")
 }
 
-fn read_token() -> Option<String> {
+pub(crate) fn read_token() -> Option<String> {
     let mut file = fs::File::open(auth_file_path()).ok()?;
     let mut contents = String::new();
     file.read_to_string(&mut contents).ok()?;
@@ -30,7 +30,7 @@ fn read_token() -> Option<String> {
     json.get("token")?.as_str().map(String::from)
 }
 
-fn http_client() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn http_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
