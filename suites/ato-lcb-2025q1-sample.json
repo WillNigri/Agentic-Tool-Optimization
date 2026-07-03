@@ -1,0 +1,25 @@
+{
+  "suite": "ato-lcb-2025q1-sample",
+  "version": "1",
+  "dataset_source": "livecodebench",
+  "dataset_revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+  "curated_at": "2026-07-03",
+  "provenance": "FREE sample (15 of 49) from ATO's published 4-frontier-model battle (receipts hash e2bcdcc9, blog part 8): 8 discriminative tasks covering every observed fail-pattern (claude-fails / gemini-fails / gpt-fails / mixed), 4 all-pass anchors spread across the release window (a broken harness shows immediately), 3 all-frontier-fail ceiling probes incl. 3763. The full 49-task curated suite with per-task pass-pattern notes is ATO Pro: `ato pro suites pull`.",
+  "task_ids": [
+    "livecodebench/3692",
+    "livecodebench/3696",
+    "livecodebench/3701",
+    "livecodebench/3743",
+    "livecodebench/3750",
+    "livecodebench/3753",
+    "livecodebench/3762",
+    "livecodebench/3763",
+    "livecodebench/3781",
+    "livecodebench/3784",
+    "livecodebench/3786",
+    "livecodebench/3788",
+    "livecodebench/3789",
+    "livecodebench/3801",
+    "livecodebench/3832"
+  ]
+}

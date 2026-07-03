@@ -86,6 +86,15 @@ pub struct RunArgs {
     #[arg(long)]
     limit: Option<usize>,
 
+    /// Curated suite manifest (JSON path): filter the imported problems to
+    /// the manifest's task ids, in manifest order, and stamp the suite id on
+    /// the scorecard. Missing ids are a hard error (your pinned dataset
+    /// differs from what the suite was curated against). The free sample
+    /// ships in this repo (suites/); ATO-curated full suites are Pro
+    /// (`ato pro suites pull`).
+    #[arg(long)]
+    suite: Option<PathBuf>,
+
     /// Dataset format: "lcb" (LiveCodeBench JSONL, the default) or "gpqa"
     /// (the gated Idavidrein/gpqa CSV — fetch-and-pin it yourself with your
     /// HF token; ATO never vendors it). GPQA imports as multiple-choice
@@ -338,6 +347,45 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         }
         other => bail!("unknown --format '{other}' (supported: lcb, gpqa)"),
     };
+    let suite_manifest = match &args.suite {
+        Some(path) => {
+            let manifest = ato_bench::load_suite(path)
+                .map_err(|e| anyhow!("load suite manifest {}: {e}", path.display()))?;
+            if manifest.dataset_source != problems.first().map(|p| p.source.clone()).unwrap_or_default() {
+                eprintln!(
+                    "warning: suite '{}' curates dataset '{}' but the imported problems are '{}'",
+                    manifest.suite,
+                    manifest.dataset_source,
+                    problems.first().map(|p| p.source.as_str()).unwrap_or("(none)")
+                );
+            }
+            let applied = ato_bench::apply_suite(&manifest, problems);
+            if !applied.missing.is_empty() {
+                bail!(
+                    "suite '{}' expects {} task(s) your dataset file does not contain ({}): \
+                     your pin differs from the curated revision{} — re-fetch the dataset at \
+                     that revision.",
+                    manifest.suite,
+                    applied.missing.len(),
+                    applied.missing.join(", "),
+                    manifest
+                        .dataset_revision
+                        .as_deref()
+                        .map(|r| format!(" ({r})"))
+                        .unwrap_or_default()
+                );
+            }
+            problems = applied.selected;
+            eprintln!(
+                "Suite '{}' v{}: {} curated task(s) selected.",
+                manifest.suite,
+                manifest.version,
+                problems.len()
+            );
+            Some(manifest)
+        }
+        None => None,
+    };
     if let Some(n) = args.limit {
         problems.truncate(n);
     }
@@ -586,6 +634,10 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             model_cutoff: cutoff_info.clone(),
             // Run accounting for `ato route` cost/latency tie-breaking. NOT
             // part of any hash — run metadata, not measurement.
+            suite: suite_manifest.as_ref().map(|m| ato_bench::SuiteInfo {
+                suite: m.suite.clone(),
+                version: m.version.clone(),
+            }),
             totals: Some(ato_bench::RunTotals {
                 cost_usd: totals.cost_usd,
                 dispatch_ms: totals.dispatch_ms,
@@ -832,6 +884,10 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             harness: harness.clone(),
             env: env.clone(),
             model_cutoff: cutoff_info.clone(),
+            suite: suite_manifest.as_ref().map(|m| ato_bench::SuiteInfo {
+                suite: m.suite.clone(),
+                version: m.version.clone(),
+            }),
             totals: Some(ato_bench::RunTotals {
                 cost_usd: totals.cost_usd,
                 dispatch_ms: totals.dispatch_ms,
