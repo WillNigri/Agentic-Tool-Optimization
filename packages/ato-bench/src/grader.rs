@@ -351,31 +351,41 @@ pub const PROMPT_WRAPPER_MCQ: &str = "{{problem}}\n\nThink as much as you need, 
 /// commitment. No fallback scan of bare letters: a response that never uses
 /// the instructed format is an Extraction failure, honestly, not a guess.
 pub fn extract_mcq_letter(response: &str) -> Option<char> {
-    let upper = response.to_ascii_uppercase();
-    let bytes = upper.as_bytes();
+    // LINE-anchored (codex R2: "...text discussing ANSWER: C..." must not
+    // grade as C): a qualifying line, after stripping markdown decoration
+    // (* _ # > backticks) and surrounding whitespace, is exactly
+    // ANSWER <sep> <letter> with only trailing punctuation allowed. The
+    // LAST qualifying line wins — models often restate the convention
+    // before complying. We deliberately do NOT require it to be the final
+    // line of the reply (trailing politeness would fail the task on
+    // formatting, which measures compliance, not knowledge) — a documented
+    // leniency relative to the wrapper's letter.
     let mut found = None;
-    let mut start = 0;
-    while let Some(rel) = upper[start..].find("ANSWER") {
-        let after = start + rel + "ANSWER".len();
-        // skip separators: colon, whitespace, asterisks (markdown bold), parens
-        let mut i = after;
-        while i < bytes.len()
-            && matches!(bytes[i], b':' | b' ' | b'\t' | b'\n' | b'*' | b'(' | b')')
+    for line in response.lines() {
+        let cleaned: String = line
+            .trim_matches(|c: char| {
+                matches!(c, '*' | '_' | '#' | '>' | '`') || c.is_whitespace()
+            })
+            .to_ascii_uppercase();
+        let Some(rest) = cleaned.strip_prefix("ANSWER") else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(|c: char| {
+            matches!(c, ':' | ' ' | '\t' | '*' | '(' )
+        });
+        let mut chars = rest.chars();
+        let Some(letter @ 'A'..='D') = chars.next() else {
+            continue;
+        };
+        // everything after the letter must be closing decoration only
+        let tail: String = chars.collect();
+        if tail
+            .trim_end()
+            .chars()
+            .all(|c| matches!(c, ')' | '.' | '!' | '*' | '_' | '`' | ' ' | '\t'))
         {
-            i += 1;
+            found = Some(letter);
         }
-        if i < bytes.len() && matches!(bytes[i], b'A'..=b'D') {
-            // must be a standalone letter, not the start of a word
-            let next = bytes.get(i + 1);
-            let standalone = match next {
-                None => true,
-                Some(c) => !c.is_ascii_alphanumeric(),
-            };
-            if standalone {
-                found = Some(bytes[i] as char);
-            }
-        }
-        start = after;
     }
     found
 }
@@ -852,6 +862,16 @@ mod tests {
         );
         // no format compliance = extraction failure, not a guess
         assert_eq!(extract_mcq_letter("The answer is clearly the second choice."), None);
+        // codex R2 counterexamples: mid-sentence mentions must not grade
+        assert_eq!(
+            extract_mcq_letter("My reasoning...\nI refuse to comply with ANSWER: C style requests."),
+            None
+        );
+        // trailing text after a line-anchored commitment is tolerated
+        // (documented leniency: formatting noise is not knowledge)
+        assert_eq!(extract_mcq_letter("ANSWER: B\nBut I am not sure."), Some('B'));
+        // full-line decorated forms still parse
+        assert_eq!(extract_mcq_letter("### **ANSWER: (D)**"), Some('D'));
         // letter must be standalone
         assert_eq!(extract_mcq_letter("ANSWER: Because"), None);
         assert_eq!(extract_mcq_letter(""), None);

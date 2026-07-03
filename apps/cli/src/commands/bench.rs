@@ -563,7 +563,12 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         }
 
         let dataset = DatasetSnapshot {
-            source: "livecodebench".to_string(),
+            source: match args.format.as_str() {
+                // Receipt honesty (codex R2 on #182): the snapshot names the
+                // corpus that actually ran, not the default import path.
+                "gpqa" => "gpqa".to_string(),
+                _ => "livecodebench".to_string(),
+            },
             version_tag: args.lcb_version.clone(),
             revision: args
                 .lcb_revision
@@ -806,7 +811,12 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         );
 
         let dataset = DatasetSnapshot {
-            source: "livecodebench".to_string(),
+            source: match args.format.as_str() {
+                // Receipt honesty (codex R2 on #182): the snapshot names the
+                // corpus that actually ran, not the default import path.
+                "gpqa" => "gpqa".to_string(),
+                _ => "livecodebench".to_string(),
+            },
             version_tag: args.lcb_version.clone(),
             revision: args
                 .lcb_revision
