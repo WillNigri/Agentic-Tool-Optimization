@@ -284,21 +284,10 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     // share a task set, the exact McNemar test on discordant tasks can
     // separate what overlapping unpaired CIs cannot (n=49 battle: fable won
     // 7/7 discordants vs sonnet, p=0.016, while the CIs overlapped).
-    let paired_vs_front: std::collections::BTreeMap<String, PairedComparison> = eligible
-        .iter()
-        .skip(1)
-        .filter_map(|c| {
-            chosen
-                .paired_comparison(
-                    &eligible[0].provider,
-                    &eligible[0].model,
-                    &c.provider,
-                    &c.model,
-                )
-                .map(|pc| (c.model.clone(), pc))
-        })
-        .collect();
-    let decision = pick_winner(&eligible, &paired_vs_front);
+    let paired = |a: &Candidate, b: &Candidate| {
+        chosen.paired_comparison(&a.provider, &a.model, &b.provider, &b.model)
+    };
+    let decision = pick_winner(&eligible, &paired);
     let (winner, tie_broken_by_cost, tie_note) = (
         decision.winner.clone(),
         decision.tie_broken_by_cost,
@@ -374,35 +363,84 @@ struct Decision {
     /// front-runner beat them on a PAIRED test despite overlapping CIs.
     /// Human-readable, one line each.
     paired_separations: Vec<String>,
-    /// Paired evidence that CONTRADICTS the point ordering (candidate beats
-    /// the front-runner on common tasks). Never silently resolved — the
-    /// candidate stays in the tie set and this warning is printed.
+    /// Paired-evidence disclosures that are NOT separations: front-runner
+    /// promotions (a lower-point candidate pairedly beat the point leader
+    /// — task subsets diverge, re-bench advised) and pairwise cycles.
     paired_warnings: Vec<String>,
 }
 
 /// The decision rule, pure and testable (war-room R3 note): callers pass the
-/// ELIGIBLE candidates ordered by point estimate descending, plus any paired
-/// comparisons of the front-runner vs each other candidate (keyed by the
-/// candidate's model name; side A = front-runner).
+/// ELIGIBLE candidates ordered by point estimate descending, plus a paired
+/// lookup — `paired(a, b)` returns the comparison of a-vs-b over their
+/// common tasks (side A = first argument), or None when they share none.
 ///
-/// v2 (2026-07-03): everyone whose CI overlaps the front-runner's forms the
-/// provisional indistinguishable set — but a candidate the front-runner
-/// beats on the exact McNemar paired test (p < 0.05 over their common
-/// tasks) leaves it: on the same tasks, the ranking IS honestly decided.
-/// Within the remaining set accuracy cannot decide, so cost, then latency,
-/// then point pick the winner. Unknown cost/latency sorts last (∞ — a known
-/// number beats an unknown one).
+/// v2.1 (codex R1 #1/#2): pairing is keyed by the candidates themselves —
+/// not by model-name strings, which collide across providers — and the
+/// front-runner is settled by PAIRED evidence before any pruning: while
+/// some CI-overlapping candidate pairedly beats the current front
+/// (p < alpha), that candidate BECOMES the front (with a disclosure — a
+/// paired win against the point leader means the task subsets diverge).
+/// Pairwise-cycle protection: a candidate never takes the front twice;
+/// on a cycle the rule stops and says so. This makes the outcome depend
+/// on evidence, not on the incidental sort order of equal points.
+///
+/// Then: everyone whose CI overlaps the settled front forms the
+/// provisional indistinguishable set; candidates the front beats on the
+/// exact McNemar paired test leave it. Within the remaining set accuracy
+/// cannot honestly decide, so cost, then latency, then point pick the
+/// winner. Unknown cost/latency sorts last (∞ — a known number beats an
+/// unknown one).
 fn pick_winner(
     eligible: &[Candidate],
-    paired_vs_front: &std::collections::BTreeMap<String, PairedComparison>,
+    paired: &dyn Fn(&Candidate, &Candidate) -> Option<PairedComparison>,
 ) -> Decision {
     const PAIRED_ALPHA: f64 = 0.05;
-    let front = &eligible[0];
+    let mut paired_separations = Vec::new();
+    let mut paired_warnings = Vec::new();
+
+    // Settle the front by paired evidence (bounded: each index can hold
+    // the front at most once — pairwise "beats" admits cycles).
+    let mut front_idx = 0usize;
+    let mut held_front: Vec<usize> = vec![front_idx];
+    loop {
+        let front = &eligible[front_idx];
+        let overlaps = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
+        let challenger = eligible.iter().enumerate().find(|(i, c)| {
+            *i != front_idx
+                && overlaps(c)
+                && paired(front, c).is_some_and(|pc| {
+                    pc.p_value < PAIRED_ALPHA && pc.b_only_wins > pc.a_only_wins
+                })
+        });
+        match challenger {
+            Some((i, c)) if !held_front.contains(&i) => {
+                paired_warnings.push(format!(
+                    "front-runner promoted: {} pairedly beats {} on their common tasks \
+                     despite the lower point estimate — the models were probably benched \
+                     on diverging task subsets; re-bench both on one run before trusting \
+                     the point ordering.",
+                    c.model, eligible[front_idx].model
+                ));
+                front_idx = i;
+                held_front.push(i);
+            }
+            Some((_, c)) => {
+                paired_warnings.push(format!(
+                    "paired-evidence CYCLE detected involving {} — pairwise wins are not \
+                     transitive here; keeping {} as front and falling back to the CI/cost \
+                     rule. Re-bench all candidates on one run.",
+                    c.model, eligible[front_idx].model
+                ));
+                break;
+            }
+            None => break,
+        }
+    }
+
+    let front = eligible[front_idx].clone();
     let overlaps_front = |c: &Candidate| c.ci_low <= front.ci_high && front.ci_low <= c.ci_high;
     let cost = |c: &Candidate| c.cost_per_task.unwrap_or(f64::INFINITY);
     let ms = |c: &Candidate| c.ms_per_task.unwrap_or(f64::INFINITY);
-    let mut paired_separations = Vec::new();
-    let mut paired_warnings = Vec::new();
     let mut tied: Vec<Candidate> = eligible
         .iter()
         .filter(|c| {
@@ -412,36 +450,21 @@ fn pick_winner(
             if c.model == front.model && c.provider == front.provider {
                 return true;
             }
-            match paired_vs_front.get(&c.model) {
-                Some(pc) if pc.p_value < PAIRED_ALPHA => {
-                    if pc.a_only_wins > pc.b_only_wins {
-                        paired_separations.push(format!(
-                            "{} separated from {} by the paired test: on {} common tasks the \
-                             discordants went {}–{} to {} (exact McNemar p={:.3}) — overlapping \
-                             CIs notwithstanding, the same-task evidence decides.",
-                            c.model,
-                            front.model,
-                            pc.common_tasks,
-                            pc.a_only_wins,
-                            pc.b_only_wins,
-                            front.model,
-                            pc.p_value
-                        ));
-                        false
-                    } else {
-                        paired_warnings.push(format!(
-                            "PARADOX: {} beats {} on their common tasks ({}–{} discordants, \
-                             p={:.3}) yet trails on the point estimate — the models were \
-                             probably benched on diverging task subsets. Kept in the tie set; \
-                             re-bench both on one run before trusting this ranking.",
-                            c.model,
-                            front.model,
-                            pc.b_only_wins,
-                            pc.a_only_wins,
-                            pc.p_value
-                        ));
-                        true
-                    }
+            match paired(&front, c) {
+                Some(pc) if pc.p_value < PAIRED_ALPHA && pc.a_only_wins > pc.b_only_wins => {
+                    paired_separations.push(format!(
+                        "{} separated from {} by the paired test: on {} common tasks the \
+                         discordants went {}–{} to {} (exact McNemar p={:.3}) — overlapping \
+                         CIs notwithstanding, the same-task evidence decides.",
+                        c.model,
+                        front.model,
+                        pc.common_tasks,
+                        pc.a_only_wins,
+                        pc.b_only_wins,
+                        front.model,
+                        pc.p_value
+                    ));
+                    false
                 }
                 _ => true,
             }
@@ -620,7 +643,7 @@ mod tests {
             cand("strong", 0.9, 0.75, 0.97, Some(1.0), Some(100.0)),
             cand("weak", 0.4, 0.15, 0.70, Some(0.01), Some(10.0)),
         ];
-        let d = pick_winner(&eligible, &std::collections::BTreeMap::new());
+        let d = pick_winner(&eligible, &|_: &Candidate, _: &Candidate| None);
         let (w, tie, note) = (d.winner, d.tie_broken_by_cost, d.tie_note);
         assert_eq!(w.model, "strong");
         assert!(!tie);
@@ -634,7 +657,7 @@ mod tests {
             cand("pricier", 0.85, 0.60, 0.96, Some(0.20), Some(200.0)),
             cand("cheaper", 0.80, 0.55, 0.93, Some(0.02), Some(30.0)),
         ];
-        let d = pick_winner(&eligible, &std::collections::BTreeMap::new());
+        let d = pick_winner(&eligible, &|_: &Candidate, _: &Candidate| None);
         let (w, tie, note) = (d.winner, d.tie_broken_by_cost, d.tie_note);
         assert_eq!(w.model, "cheaper");
         assert!(tie);
@@ -649,7 +672,7 @@ mod tests {
             // far below: no overlap with the front-runner
             cand("c", 0.20, 0.05, 0.45, Some(0.001), Some(1.0)),
         ];
-        let d = pick_winner(&eligible, &std::collections::BTreeMap::new());
+        let d = pick_winner(&eligible, &|_: &Candidate, _: &Candidate| None);
         let (w, note) = (d.winner, d.tie_note);
         assert_eq!(w.model, "b");
         assert_eq!(note.as_deref(), Some("a"), "c must not appear in the tied set");
@@ -661,7 +684,7 @@ mod tests {
             cand("known", 0.8, 0.5, 0.95, Some(0.50), Some(100.0)),
             cand("unknown", 0.8, 0.5, 0.95, None, None),
         ];
-        let d = pick_winner(&eligible, &std::collections::BTreeMap::new());
+        let d = pick_winner(&eligible, &|_: &Candidate, _: &Candidate| None);
         let (w, tie) = (d.winner, d.tie_broken_by_cost);
         assert_eq!(w.model, "known");
         assert!(tie);
@@ -673,7 +696,7 @@ mod tests {
             cand("slow", 0.8, 0.5, 0.95, Some(0.10), Some(500.0)),
             cand("fast", 0.8, 0.5, 0.95, Some(0.10), Some(50.0)),
         ];
-        let d = pick_winner(&eligible, &std::collections::BTreeMap::new());
+        let d = pick_winner(&eligible, &|_: &Candidate, _: &Candidate| None);
         let w = d.winner;
         assert_eq!(w.model, "fast");
     }
@@ -730,6 +753,29 @@ mod tests {
         }
     }
 
+    /// Test-side paired lookup: map keyed by (a.model, b.model) pairs.
+    fn paired_fn(
+        table: Vec<((&'static str, &'static str), PairedComparison)>,
+    ) -> impl Fn(&Candidate, &Candidate) -> Option<PairedComparison> {
+        move |a: &Candidate, b: &Candidate| {
+            table.iter().find_map(|((am, bm), pc)| {
+                if a.model == *am && b.model == *bm {
+                    Some(pc.clone())
+                } else if a.model == *bm && b.model == *am {
+                    // mirrored lookup: swap the discordant cells
+                    Some(PairedComparison {
+                        common_tasks: pc.common_tasks,
+                        a_only_wins: pc.b_only_wins,
+                        b_only_wins: pc.a_only_wins,
+                        p_value: pc.p_value,
+                    })
+                } else {
+                    None
+                }
+            })
+        }
+    }
+
     #[test]
     fn paired_test_separates_overlapping_cis() {
         // fable-vs-sonnet shape: CIs overlap, but the front-runner sweeps
@@ -739,32 +785,54 @@ mod tests {
             cand("front", 0.85, 0.70, 0.94, Some(0.15), Some(25000.0)),
             cand("cheap", 0.69, 0.55, 0.80, Some(0.02), Some(19000.0)),
         ];
-        let mut map = std::collections::BTreeMap::new();
-        map.insert("cheap".to_string(), paired(7, 0));
-        let d = pick_winner(&eligible, &map);
+        let f = paired_fn(vec![(("front", "cheap"), paired(7, 0))]);
+        let d = pick_winner(&eligible, &f);
         assert_eq!(d.winner.model, "front");
         assert!(!d.tie_broken_by_cost);
         assert_eq!(d.paired_separations.len(), 1);
         assert!(d.paired_warnings.is_empty());
         // Without the paired evidence, the cheap model would have won:
-        let d_unpaired = pick_winner(&eligible, &std::collections::BTreeMap::new());
+        let d_unpaired = pick_winner(&eligible, &|_: &Candidate, _: &Candidate| None);
         assert_eq!(d_unpaired.winner.model, "cheap");
     }
 
     #[test]
-    fn paired_paradox_warns_and_keeps_candidate() {
-        // Candidate BEATS the front-runner on common tasks despite a lower
-        // point estimate (diverging task subsets). Never silently resolved.
+    fn paired_winner_is_promoted_to_front_and_prunes() {
+        // codex R1 #2: a candidate that pairedly BEATS the point leader
+        // takes the front (disclosed), then prunes it — instead of the old
+        // warn-and-keep asymmetry that let sort order decide.
         let eligible = vec![
-            cand("front", 0.85, 0.70, 0.94, Some(0.15), None),
-            cand("challenger", 0.80, 0.66, 0.90, Some(0.02), None),
+            cand("leader", 0.85, 0.70, 0.94, Some(0.02), None),
+            cand("challenger", 0.80, 0.66, 0.90, Some(0.15), None),
         ];
-        let mut map = std::collections::BTreeMap::new();
-        map.insert("challenger".to_string(), paired(0, 7));
-        let d = pick_winner(&eligible, &map);
-        assert_eq!(d.winner.model, "challenger"); // stays in set, wins on cost
-        assert_eq!(d.paired_warnings.len(), 1);
-        assert!(d.paired_separations.is_empty());
+        let f = paired_fn(vec![(("leader", "challenger"), paired(0, 7))]);
+        let d = pick_winner(&eligible, &f);
+        // challenger promoted, then leader separated from ITS perspective —
+        // the expensive-but-pairedly-better model wins.
+        assert_eq!(d.winner.model, "challenger");
+        assert_eq!(d.paired_warnings.len(), 1, "promotion disclosed");
+        assert_eq!(d.paired_separations.len(), 1, "old leader separated");
+    }
+
+    #[test]
+    fn paired_cycle_is_bounded_and_disclosed() {
+        // rock-paper-scissors: a beats b, b beats c, c beats a. The front
+        // must settle (each candidate holds it at most once) and the cycle
+        // must be disclosed, not silently resolved.
+        let eligible = vec![
+            cand("a", 0.85, 0.70, 0.94, Some(0.05), None),
+            cand("b", 0.84, 0.69, 0.93, Some(0.04), None),
+            cand("c", 0.83, 0.68, 0.92, Some(0.03), None),
+        ];
+        let f = paired_fn(vec![
+            (("a", "b"), paired(7, 0)), // a beats b
+            (("b", "c"), paired(7, 0)), // b beats c
+            (("c", "a"), paired(7, 0)), // c beats a
+        ]);
+        let d = pick_winner(&eligible, &f);
+        assert!(d.paired_warnings.iter().any(|w| w.contains("CYCLE")));
+        // deterministic outcome despite the cycle
+        assert!(!d.winner.model.is_empty());
     }
 
     #[test]
@@ -773,9 +841,8 @@ mod tests {
             cand("front", 0.85, 0.70, 0.94, Some(0.15), None),
             cand("cheap", 0.80, 0.66, 0.90, Some(0.02), None),
         ];
-        let mut map = std::collections::BTreeMap::new();
-        map.insert("cheap".to_string(), paired(4, 2)); // p = 0.6875
-        let d = pick_winner(&eligible, &map);
+        let f = paired_fn(vec![(("front", "cheap"), paired(4, 2))]); // p = 0.6875
+        let d = pick_winner(&eligible, &f);
         assert_eq!(d.winner.model, "cheap");
         assert!(d.tie_broken_by_cost);
         assert!(d.paired_separations.is_empty() && d.paired_warnings.is_empty());
