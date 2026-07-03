@@ -397,6 +397,24 @@ pub enum ProCommand {
         #[arg(long)]
         platform: Option<String>,
     },
+    /// ATO-curated benchmark suites (Pro content, server-gated): list what's
+    /// available or pull a manifest into ~/.ato/bench/suites/ for
+    /// `ato bench run --suite`.
+    Suites {
+        #[command(subcommand)]
+        cmd: SuitesCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SuitesCommand {
+    /// List the curated suites your subscription can pull.
+    List,
+    /// Download a curated suite manifest to ~/.ato/bench/suites/<id>.json.
+    Pull {
+        /// Suite id from `ato pro suites list` (e.g. ato-lcb-2025q1-clean-49).
+        id: String,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -412,6 +430,136 @@ pub fn run(args: ProArgs, human: bool) {
         ProCommand::Features => handle_features(human),
         ProCommand::Test => handle_test(human),
         ProCommand::Install { force, platform } => handle_install(force, platform, human),
+        ProCommand::Suites { cmd } => handle_suites(cmd, human),
+    }
+}
+
+fn handle_suites(cmd: SuitesCommand, human: bool) {
+    let token = match read_token() {
+        Some(t) => t,
+        None => {
+            eprintln!("Not signed in. Run `ato login` first.");
+            std::process::exit(1);
+        }
+    };
+    let client = http_client().unwrap_or_else(|e| {
+        eprintln!("{}", e);
+        std::process::exit(1);
+    });
+    match cmd {
+        SuitesCommand::List => {
+            let resp = client
+                .get(format!("{}/pro/suites", api_base()))
+                .bearer_auth(&token)
+                .send();
+            let resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("suites list error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match resp.status().as_u16() {
+                200 => {}
+                402 => {
+                    eprintln!(
+                        "Curated suites are ATO Pro content. The free 15-task sample ships in the \
+                         repo (suites/ato-lcb-2025q1-sample.json). Upgrade: `ato pro enable`."
+                    );
+                    std::process::exit(1);
+                }
+                other => {
+                    eprintln!("suites list failed: HTTP {}", other);
+                    std::process::exit(1);
+                }
+            }
+            let body = resp.text().unwrap_or_default();
+            if human {
+                match serde_json::from_str::<serde_json::Value>(&body) {
+                    Ok(serde_json::Value::Array(items)) => {
+                        for s in items {
+                            println!(
+                                "{}  v{}  {} task(s)  curated {}",
+                                s["suite"].as_str().unwrap_or("?"),
+                                s["version"].as_str().unwrap_or("?"),
+                                s["tasks"].as_u64().unwrap_or(0),
+                                s["curated_at"].as_str().unwrap_or("?"),
+                            );
+                        }
+                    }
+                    _ => println!("{}", body),
+                }
+            } else {
+                println!("{}", body);
+            }
+        }
+        SuitesCommand::Pull { id } => {
+            let resp = client
+                .get(format!("{}/pro/suites/{}", api_base(), id))
+                .bearer_auth(&token)
+                .send();
+            let resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("suites pull error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match resp.status().as_u16() {
+                402 => {
+                    eprintln!(
+                        "Curated suites are ATO Pro content. The free 15-task sample ships in \
+                         the repo (suites/ato-lcb-2025q1-sample.json). Upgrade: `ato pro enable`."
+                    );
+                    std::process::exit(1);
+                }
+                404 => {
+                    eprintln!("Suite '{}' not found — `ato pro suites list` shows what's available.", id);
+                    std::process::exit(1);
+                }
+                200 => {}
+                other => {
+                    eprintln!("suites pull failed: HTTP {}", other);
+                    std::process::exit(1);
+                }
+            }
+            let body = resp.text().unwrap_or_default();
+            // Sanity: it must deserialize into the SHARED manifest type before
+            // we write it — a proxy error page saved as .json would poison
+            // --suite runs. No hand-rolled shape checks to drift out of sync:
+            // this is literally the type `ato bench run --suite` will parse.
+            match serde_json::from_str::<ato_bench::SuiteManifest>(&body) {
+                Ok(m) if !m.task_ids.is_empty() => {}
+                Ok(_) => {
+                    eprintln!("Suite manifest has an empty task_ids list — refusing to save.");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("Response is not a suite manifest ({e}) — refusing to save.");
+                    std::process::exit(1);
+                }
+            }
+            let dir = crate::db::home_dir().join(".ato").join("bench").join("suites");
+            if let Err(e) = fs::create_dir_all(&dir) {
+                eprintln!("Cannot create {}: {}", dir.display(), e);
+                std::process::exit(1);
+            }
+            let path = dir.join(format!("{}.json", id));
+            if let Err(e) = fs::write(&path, &body) {
+                eprintln!("Cannot write {}: {}", path.display(), e);
+                std::process::exit(1);
+            }
+            if human {
+                println!(
+                    "Suite '{}' saved to {} — run it: ato bench run --dataset-file <pinned> --suite {}",
+                    id,
+                    path.display(),
+                    path.display()
+                );
+            } else {
+                println!("{{\"saved\": \"{}\"}}", path.display());
+            }
+        }
     }
 }
 

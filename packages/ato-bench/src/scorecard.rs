@@ -25,6 +25,13 @@ pub struct RunTotals {
 
 /// One model's results over one pinned dataset, with the full reproducibility
 /// receipt attached.
+/// Suite name + version stamped on suite-filtered runs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SuiteInfo {
+    pub suite: String,
+    pub version: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scorecard {
     pub model: String,
@@ -51,6 +58,12 @@ pub struct Scorecard {
     /// receipts written before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totals: Option<RunTotals>,
+    /// Curated-suite provenance when the run was filtered by a manifest
+    /// (`ato bench run --suite`). OUTSIDE the hashes, same rationale as
+    /// model_cutoff: the suite names the selection, task_ids in the dataset
+    /// snapshot already make the selection part of the dataset hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<SuiteInfo>,
     pub receipts: Vec<TaskReceipt>,
 }
 
@@ -220,6 +233,7 @@ mod tests {
                 runtime_version: "Python 3.14.2".into(),
             },
             model_cutoff: None,
+            suite: None,
             totals: None,
             receipts,
         }

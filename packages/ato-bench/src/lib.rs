@@ -33,10 +33,12 @@ pub mod receipt;
 pub mod sandbox;
 pub mod scorecard;
 pub mod stats;
+pub mod suite;
 
 pub use cutoffs::{all_cutoffs, cutoff_for_model, CutoffEntry, CutoffKind};
 pub use gpqa::{import_gpqa_csv, GpqaImportError, GpqaImportResult};
 pub use stats::mcnemar_exact_p;
+pub use suite::{apply_suite, load_suite, SuiteApply, SuiteManifest};
 pub use evidence::{load_receipts, EvidenceGroup, EvidenceLoad, ModelEvidence, PairedComparison};
 pub use grader::{
     extract_code, grade_problem, grade_problem_subset, GraderConfig, DEFAULT_EXTRACTION_REGEX,
@@ -54,5 +56,5 @@ pub use receipt::{
 pub use sandbox::{
     select_sandbox, ExecLimits, ExecOutcome, Sandbox, SandboxError, SandboxOptions, SandboxReport,
 };
-pub use scorecard::{ContaminationSummary, CutoffOrigin, ModelCutoffInfo, RunTotals, Scorecard};
+pub use scorecard::{ContaminationSummary, CutoffOrigin, ModelCutoffInfo, RunTotals, Scorecard, SuiteInfo};
 pub use stats::{wilson_interval, WilsonInterval, Z_90, Z_95, Z_99};
