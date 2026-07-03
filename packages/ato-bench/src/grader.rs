@@ -358,7 +358,18 @@ pub fn grade_problem_subset(
         classify_contamination(problem.release_date.as_deref(), ctx.model_cutoff.as_deref());
     let sandbox_report = sandbox.report();
     let subset: &[crate::problem::TestCase] = match num_tests {
-        Some(n) => &problem.tests[..n.min(problem.tests.len())],
+        Some(n) => {
+            // The importer guarantees public_tests <= tests.len(); a
+            // hand-authored problem violating that would silently use
+            // private tests as the escalation signal — catch it in dev.
+            debug_assert!(
+                n <= problem.tests.len(),
+                "num_tests {n} exceeds test count {} for {}",
+                problem.tests.len(),
+                problem.id
+            );
+            &problem.tests[..n.min(problem.tests.len())]
+        }
         None => &problem.tests,
     };
     let total = subset.len();

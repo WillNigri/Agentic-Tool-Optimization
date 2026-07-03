@@ -639,17 +639,27 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
 
             // 2. The verifiable signal: primary's code vs PUBLIC tests only.
             //    (public_tests == 0 → no signal → None → escalate.)
-            let primary_public_passed = (problem.public_tests > 0).then(|| {
-                grade_problem_subset(
+            let primary_public_passed = if problem.public_tests > 0 {
+                let pre = grade_problem_subset(
                     problem,
                     &primary_resp,
                     &orch_ctx,
                     &harness.grader,
                     sandbox.as_ref(),
                     Some(problem.public_tests),
-                )
-                .pass
-            });
+                );
+                match pre.failure_kind {
+                    // Malformed public oracle / sandbox infra failure = NO
+                    // VALID SIGNAL — record None (claude R2: Some(false)
+                    // would misstate WHY escalation fired). Behavior is
+                    // unchanged either way: no positive signal → escalate.
+                    Some(ato_bench::FailureKind::InvalidProblem)
+                    | Some(ato_bench::FailureKind::Sandbox) => None,
+                    _ => Some(pre.pass),
+                }
+            } else {
+                None
+            };
             let escalated = should_escalate(primary_public_passed);
 
             // 3. Escalate when the signal says so; the FINAL answer is graded.
@@ -763,6 +773,11 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     Ok(())
 }
 
+// Cascade prompt-identity contract: every bench dispatch is a FRESH
+// conversation (no --war-room-round passed → round 1 semantics). If dispatch
+// ever auto-continued transcripts for an existing war_room_id, the escalation
+// seat would silently inherit the primary's transcript with no harness-hash
+// change — that would be an ORCHESTRATION_VERSION bump.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_one(
     exe: &std::path::Path,
