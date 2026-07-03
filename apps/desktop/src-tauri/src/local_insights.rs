@@ -516,7 +516,7 @@ pub fn compute_billing_surface_summary(
                     WHEN billing_surface IS NOT NULL AND billing_surface != 'unknown' THEN billing_surface \
                     WHEN auth_mode = 'api_key' AND runtime IN ('claude', 'anthropic') THEN 'anthropic_api' \
                     WHEN auth_mode = 'api_key' AND runtime IN ('codex', 'openai') THEN 'openai_api' \
-                    WHEN auth_mode = 'api_key' AND runtime IN ('gemini', 'google') THEN 'gemini_api' \
+                    WHEN auth_mode = 'api_key' AND runtime IN ('gemini', 'google', 'gemini-api') THEN 'gemini_api' \
                     WHEN auth_mode = 'subscription' AND runtime = 'claude' THEN 'claude_code_subscription' \
                     WHEN auth_mode = 'subscription' AND runtime = 'codex' THEN 'codex_cli_subscription' \
                     WHEN auth_mode = 'subscription' AND runtime = 'gemini' THEN 'gemini_cli_subscription' \

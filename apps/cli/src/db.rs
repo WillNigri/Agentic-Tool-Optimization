@@ -386,24 +386,35 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
                 .unwrap_or_default()
             })
             .unwrap_or_default();
-        for (id, model, tin, tout, cc, cr) in candidates {
-            let tc = ato_pricing::TokenClasses {
-                tokens_in: tin,
-                tokens_out: tout,
-                cache_creation_in: cc,
-                cache_read_in: cr,
-            };
-            if let Some(cost) = ato_pricing::cost_from_token_classes(&model, &tc) {
-                let _ = conn.execute(
-                    "UPDATE execution_logs SET cost_usd_estimated = ?1 WHERE id = ?2",
-                    rusqlite::params![cost, id],
-                );
+        // Transactional so the marker commits only alongside the repaired
+        // rows — a partial failure rolls back and retries on the next
+        // open instead of stranding half-repaired history (codex R2 #2).
+        let repaired = (|| -> rusqlite::Result<()> {
+            conn.execute_batch("BEGIN")?;
+            for (id, model, tin, tout, cc, cr) in &candidates {
+                let tc = ato_pricing::TokenClasses {
+                    tokens_in: *tin,
+                    tokens_out: *tout,
+                    cache_creation_in: *cc,
+                    cache_read_in: *cr,
+                };
+                if let Some(cost) = ato_pricing::cost_from_token_classes(model, &tc) {
+                    conn.execute(
+                        "UPDATE execution_logs SET cost_usd_estimated = ?1 WHERE id = ?2",
+                        rusqlite::params![cost, id],
+                    )?;
+                }
             }
+            conn.execute(
+                "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v2', '1')",
+                [],
+            )?;
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if repaired.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
         }
-        let _ = conn.execute(
-            "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v2', '1')",
-            [],
-        );
     }
 
     // billing_surface_backfill_v1 (2026-07-03) — stamp historical rows so
@@ -417,8 +428,10 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
         )
         .unwrap_or(false);
     if !bf_done {
-        let _ = conn.execute(
-            "UPDATE execution_logs SET billing_surface = CASE
+        let bf = (|| -> rusqlite::Result<()> {
+            conn.execute_batch("BEGIN")?;
+            conn.execute(
+                "UPDATE execution_logs SET billing_surface = CASE
                 WHEN runtime IN ('anthropic') THEN 'anthropic_api'
                 WHEN runtime IN ('openai') THEN 'openai_api'
                 WHEN runtime IN ('google', 'gemini-api') THEN 'gemini_api'
@@ -432,12 +445,18 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
                 ELSE billing_surface
              END
              WHERE billing_surface IS NULL",
-            [],
-        );
-        let _ = conn.execute(
-            "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('billing_surface_backfill_v1', '1')",
-            [],
-        );
+                [],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('billing_surface_backfill_v1', '1')",
+                [],
+            )?;
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if bf.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
     }
 
     // v2.16 PR-3 — repo_root column on missions (per_agent_worktree

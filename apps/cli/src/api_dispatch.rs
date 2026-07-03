@@ -950,6 +950,18 @@ pub(crate) fn parse_response(
         // input_tokens does NOT include the cache classes — total billed input:
         //   input_tokens * rate + cache_creation * 1.25 * rate + cache_read * 0.10 * rate
         let tokens_in = usage["input_tokens"].as_i64();
+        // Field-presence IS the gate (codex R2 #3 asked for model gating):
+        // models that don't emit output_tokens_details.thinking_tokens no-op
+        // via unwrap_or(0); every model observed emitting it bills it
+        // additively — empirically proven 2026-07-03 against the Anthropic
+        // console for BOTH claude-fable-5 (140,599 billed out vs ~88k
+        // recorded, gap == thinking) and claude-sonnet-4-6 (198,825 vs
+        // ~152.5k). Extended-thinking-era models (sonnet 3.7 / opus 4)
+        // included thinking IN output_tokens but never emitted the details
+        // field, so they can't double-count here. If Anthropic ever ships a
+        // model emitting the field with INCLUSIVE semantics, reconcile one
+        // live call against the console (ATO_DEBUG_USAGE=1) before trusting
+        // recorded cost — that check is how this bug was found.
         // Fable/Mythos-class usage adds output_tokens_details.thinking_tokens.
         // Unlike OpenAI (whose completion_tokens_details.reasoning_tokens is a
         // BREAKDOWN of completion_tokens), Anthropic bills thinking ADDITIVELY:
