@@ -144,6 +144,18 @@ fn group_rank_key(
     (keyed_count.min(2), depth, keyed_count, latest)
 }
 
+/// The cutoff-drift disclosure line, pure for testability (codex R1 on
+/// PR #179: the output contract needs pinning, not just the bookkeeping).
+fn cutoff_drift_note(model: &str, distinct_cutoffs: &[String]) -> String {
+    format!(
+        "{}: receipts merged across DIFFERING training cutoffs ({}) — the \
+         contamination-clean denominator mixes classifications; re-bench \
+         under the current registry for a single-basis number.",
+        model,
+        distinct_cutoffs.join(", ")
+    )
+}
+
 fn candidate_from(ev: &ModelEvidence, key_available: bool) -> Candidate {
     // Contamination-clean is the headline basis; when no clean tasks exist
     // the all-scorable rate is used and LABELLED — never silently.
@@ -310,15 +322,9 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     let cutoff_drift_notes: Vec<String> = candidates
         .iter()
         .filter_map(|c| {
-            c.cutoff_drift.as_ref().map(|set| {
-                format!(
-                    "{}: receipts merged across DIFFERING training cutoffs ({}) — the \
-                     contamination-clean denominator mixes classifications; re-bench \
-                     under the current registry for a single-basis number.",
-                    c.model,
-                    set.join(", ")
-                )
-            })
+            c.cutoff_drift
+                .as_ref()
+                .map(|set| cutoff_drift_note(&c.model, set))
         })
         .collect();
 
@@ -1003,6 +1009,27 @@ mod tests {
         let d2 = pick_winner(&eligible2, &f2);
         assert_eq!(d2.paired_separations.len(), 1);
         assert_eq!(d2.winner.model, "front");
+    }
+
+    #[test]
+    fn cutoff_drift_output_contract() {
+        // serde: absent when None (zero noise), present when drifting.
+        let clean = cand("clean", 0.8, 0.6, 0.9, None, None);
+        let v = serde_json::to_value(&clean).unwrap();
+        assert!(v.get("cutoff_drift").is_none(), "None must be skipped");
+        let mut drifting = cand("drifty", 0.8, 0.6, 0.9, None, None);
+        drifting.cutoff_drift = Some(vec!["2025-01".into(), "2025-03".into()]);
+        let v = serde_json::to_value(&drifting).unwrap();
+        assert_eq!(
+            v["cutoff_drift"],
+            serde_json::json!(["2025-01", "2025-03"])
+        );
+        // the disclosure line names the model, lists the cutoffs, and
+        // carries the remedy.
+        let note = cutoff_drift_note("drifty", &["2025-01".into(), "2025-03".into()]);
+        assert!(note.starts_with("drifty:"));
+        assert!(note.contains("2025-01, 2025-03"));
+        assert!(note.contains("re-bench"));
     }
 
     #[test]
