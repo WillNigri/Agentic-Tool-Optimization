@@ -197,7 +197,8 @@ fn mirror_begin(run: &ActiveRun) {
         // outside the BYOK matrix (openclaw, hermes) — chip will not
         // render rather than mislead.
         let auth_mode = crate::byok::effective_auth_mode_from_path(&db_path, &run.runtime);
-        let billing_surface = billing_surface_for_active(&run.runtime, auth_mode);
+        let billing_surface =
+            crate::schema::billing_surface_for_runtime_auth(&run.runtime, auth_mode);
         let _ = conn.execute(
             "INSERT OR REPLACE INTO live_runs (run_id, agent_slug, runtime, workspace, source, started_at, status, child_pid, dispatch_kind, billing_surface) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9)",
             rusqlite::params![
@@ -212,23 +213,6 @@ fn mirror_begin(run: &ActiveRun) {
                 billing_surface,
             ],
         );
-    }
-}
-
-/// Map (runtime, auth_mode) → billing_surface label string. The chip
-/// in the Live tab + the by-surface group-by in the Usage tab both
-/// key off this string, so the active path and passive path must
-/// agree on the vocabulary.
-fn billing_surface_for_active(runtime: &str, auth_mode: Option<&str>) -> Option<&'static str> {
-    match (runtime, auth_mode) {
-        ("claude", Some("api_key")) => Some("anthropic_api"),
-        ("claude", Some("subscription")) => Some("claude_code_subscription"),
-        ("codex", Some("api_key")) => Some("openai_api"),
-        ("codex", Some("subscription")) => Some("codex_cli_subscription"),
-        ("gemini", Some("api_key")) => Some("gemini_api"),
-        ("gemini", Some("subscription")) => Some("gemini_cli_subscription"),
-        // openclaw/hermes don't have BYOK auth modes today.
-        _ => None,
     }
 }
 

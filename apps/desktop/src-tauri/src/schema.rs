@@ -2600,3 +2600,27 @@ mod tests {
         assert_eq!(scheds, 0, "loop_schedules must cascade from loops");
     }
 }
+
+/// Map (runtime-or-provider-slug, auth_mode) -> canonical billing_surface.
+/// Single desktop-side source of truth for the vocabulary shared with the
+/// CLI (apps/cli/src/byok.rs billing_surface_for) and pinned in
+/// commands/subagent.rs BILLING_SURFACE_VOCAB. Consumers: active_runs
+/// mirror_begin, persist_execution_log passive fallback, and the two
+/// prompt_api_provider INSERT sites — all must agree or rows fall into
+/// the "unknown" bucket that Insights excludes from API SPEND (the
+/// 2026-07-03 cost-integrity bug).
+pub(crate) fn billing_surface_for_runtime_auth(
+    runtime: &str,
+    auth_mode: Option<&str>,
+) -> Option<&'static str> {
+    match (runtime, auth_mode) {
+        ("claude", Some("api_key")) | ("anthropic", Some("api_key")) => Some("anthropic_api"),
+        ("claude", Some("subscription")) => Some("claude_code_subscription"),
+        ("codex", Some("api_key")) | ("openai", Some("api_key")) => Some("openai_api"),
+        ("codex", Some("subscription")) => Some("codex_cli_subscription"),
+        ("gemini", Some("api_key")) | ("google", Some("api_key")) => Some("gemini_api"),
+        ("gemini", Some("subscription")) => Some("gemini_cli_subscription"),
+        ("ollama", _) => Some("ollama_local"),
+        _ => None,
+    }
+}

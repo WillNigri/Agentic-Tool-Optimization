@@ -264,6 +264,16 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
         );
     }
 
+    // Cost-integrity (2026-07-03) — billing_surface was a desktop-only
+    // column (passive observation); CLI-only installs never created it and
+    // CLI dispatch INSERTs never wrote it, so every API dispatch fell into
+    // the "unknown" bucket that Insights excludes from API SPEND. Create
+    // the column here too (silent no-op when the desktop migrated first).
+    let _ = conn.execute(
+        "ALTER TABLE execution_logs ADD COLUMN billing_surface TEXT",
+        [],
+    );
+
     // ato_meta: tiny key/value table for migration markers.
     let _ = conn.execute(
         "CREATE TABLE IF NOT EXISTS ato_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -392,6 +402,40 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
         }
         let _ = conn.execute(
             "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v2', '1')",
+            [],
+        );
+    }
+
+    // billing_surface_backfill_v1 (2026-07-03) — stamp historical rows so
+    // pre-fix dispatches count in the Insights API/subscription split. Same
+    // mapping as byok::billing_surface_for; rows that match no arm keep NULL.
+    let bf_done: bool = conn
+        .query_row(
+            "SELECT 1 FROM ato_meta WHERE key = 'billing_surface_backfill_v1'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !bf_done {
+        let _ = conn.execute(
+            "UPDATE execution_logs SET billing_surface = CASE
+                WHEN runtime IN ('anthropic') THEN 'anthropic_api'
+                WHEN runtime IN ('openai') THEN 'openai_api'
+                WHEN runtime IN ('google', 'gemini-api') THEN 'gemini_api'
+                WHEN runtime = 'claude' AND auth_mode = 'api_key' THEN 'anthropic_api'
+                WHEN runtime = 'claude' AND auth_mode = 'subscription' THEN 'claude_code_subscription'
+                WHEN runtime = 'codex' AND auth_mode = 'api_key' THEN 'openai_api'
+                WHEN runtime = 'codex' AND auth_mode = 'subscription' THEN 'codex_cli_subscription'
+                WHEN runtime = 'gemini' AND auth_mode = 'api_key' THEN 'gemini_api'
+                WHEN runtime = 'gemini' AND auth_mode = 'subscription' THEN 'gemini_cli_subscription'
+                WHEN runtime = 'ollama' THEN 'ollama_local'
+                ELSE billing_surface
+             END
+             WHERE billing_surface IS NULL",
+            [],
+        );
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('billing_surface_backfill_v1', '1')",
             [],
         );
     }

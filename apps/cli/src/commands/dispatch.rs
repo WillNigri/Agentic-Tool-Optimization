@@ -1649,7 +1649,7 @@ pub fn run(
     let session_id_for_log: Option<&str> = session.as_ref().map(|s| s.id.as_str());
     let machine_id_val = db::machine_id(&conn);
     conn.execute(
-        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, session_id, model, auth_mode, agent_slug, initiator_kind, client_surface, initiator_id, member_id, machine_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, session_id, model, auth_mode, agent_slug, initiator_kind, client_surface, initiator_id, member_id, machine_id, billing_surface) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         rusqlite::params![
             id,
             runtime_name,
@@ -1671,6 +1671,7 @@ pub fn run(
             attribution.id,
             attribution.member,
             machine_id_val,
+            crate::byok::billing_surface_for(runtime_name, auth_mode),
         ],
     ).context("Failed to write execution_logs row")?;
     // Claude stream-json: persist the tool-call receipt parsed above, so the
@@ -2517,7 +2518,7 @@ fn run_api(
     let session_id_for_log: Option<&str> = session.as_ref().map(|s| s.id.as_str());
     let machine_id_val = db::machine_id(&conn);
     conn.execute(
-        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, session_id, tool_calls_count, tool_calls_summary, model, auth_mode, agent_slug, retry_count, attempt_summary, fallback_of, cache_creation_tokens, cache_read_tokens, reasoning_tokens, initiator_kind, client_surface, initiator_id, member_id, machine_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, session_id, tool_calls_count, tool_calls_summary, model, auth_mode, agent_slug, retry_count, attempt_summary, fallback_of, cache_creation_tokens, cache_read_tokens, reasoning_tokens, initiator_kind, client_surface, initiator_id, member_id, machine_id, billing_surface) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
         rusqlite::params![
             id,
             provider.slug,
@@ -2547,6 +2548,7 @@ fn run_api(
             attribution.id,
             attribution.member,
             machine_id_val,
+            crate::byok::billing_surface_for(&provider.slug, Some(auth_mode)),
         ],
     )
     .context("Failed to write execution_logs row")?;
@@ -2981,8 +2983,8 @@ fn run_remote(
     let conn = db::open_readwrite(db_path)?;
     let machine_id_val = db::machine_id(&conn);
     conn.execute(
-        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, model, auth_mode, agent_slug, initiator_kind, client_surface, initiator_id, member_id, machine_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, model, auth_mode, agent_slug, initiator_kind, client_surface, initiator_id, member_id, machine_id, billing_surface)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         rusqlite::params![
             id,
             remote.slug,
@@ -3003,6 +3005,7 @@ fn run_remote(
             attribution.id,
             attribution.member,
             machine_id_val,
+            crate::byok::billing_surface_for(&remote.slug, auth_mode.as_deref()),
         ],
     )
     .context("Failed to write execution_logs row (remote)")?;

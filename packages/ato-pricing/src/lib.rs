@@ -538,8 +538,15 @@ mod tests {
     #[test]
     fn pricing_parity_contract() {
         let cases: &[(&str, f64, f64)] = &[
-            // Anthropic
-            ("claude-opus-4-7",  15.0, 75.0),
+            // Anthropic — re-pinned 2026-07-03 against
+            // platform.claude.com/docs/en/about-claude/pricing: Opus 4.5+
+            // is $5/$25 (old 15/75 was the deprecated Opus 4.1 tier);
+            // Fable/Mythos 5 added at $10/$50.
+            ("claude-fable-5",   10.0, 50.0),
+            ("claude-mythos-5",  10.0, 50.0),
+            ("claude-opus-4-8",   5.0, 25.0),
+            ("claude-opus-4-7",   5.0, 25.0),
+            ("claude-opus-4-6",   5.0, 25.0),
             ("claude-sonnet-4-6", 3.0, 15.0),
             ("claude-haiku-4-5",  1.0,  5.0),
             // OpenAI — these were the conflict points during merge
