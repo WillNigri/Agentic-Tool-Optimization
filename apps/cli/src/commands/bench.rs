@@ -86,6 +86,15 @@ pub struct RunArgs {
     #[arg(long)]
     limit: Option<usize>,
 
+    /// Dataset format: "lcb" (LiveCodeBench JSONL, the default) or "gpqa"
+    /// (the gated Idavidrein/gpqa CSV — fetch-and-pin it yourself with your
+    /// HF token; ATO never vendors it). GPQA imports as multiple-choice
+    /// problems: no code executes, grading is answer-key comparison, and
+    /// contamination honestly classifies Unknown (gated anti-leak data has
+    /// no honest trainability boundary).
+    #[arg(long, default_value = "lcb")]
+    format: String,
+
     /// Sampling temperature (0 = most deterministic; the reproducibility default).
     #[arg(long, default_value_t = 0.0)]
     temperature: f64,
@@ -295,22 +304,40 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
 
     // 2. Import (faithful; optional technical stdin-only filter, counts always
     // transparent).
-    let imported = import_lcb_jsonl(
-        &bytes,
-        &LcbImportOptions {
-            stdin_only: args.stdin_only,
-        },
-    );
-    eprintln!(
-        "Imported {} problems ({} functional + {} stdin; {} functional excluded, {} decode errors) from {} records",
-        imported.problems.len(),
-        imported.imported_functional,
-        imported.imported_stdin,
-        imported.excluded_functional,
-        imported.decode_errors.len(),
-        imported.total_records
-    );
-    let mut problems = imported.problems;
+    let mut problems = match args.format.as_str() {
+        "lcb" => {
+            let imported = import_lcb_jsonl(
+                &bytes,
+                &LcbImportOptions {
+                    stdin_only: args.stdin_only,
+                },
+            );
+            eprintln!(
+                "Imported {} problems ({} functional + {} stdin; {} functional excluded, {} decode errors) from {} records",
+                imported.problems.len(),
+                imported.imported_functional,
+                imported.imported_stdin,
+                imported.excluded_functional,
+                imported.decode_errors.len(),
+                imported.total_records
+            );
+            imported.problems
+        }
+        "gpqa" => {
+            if args.stdin_only {
+                bail!("--stdin-only applies to code datasets; GPQA has no stdin problems");
+            }
+            let imported = ato_bench::import_gpqa_csv(&args.dataset_file, None)
+                .context("import GPQA csv")?;
+            eprintln!(
+                "Imported {} multiple-choice problems ({} skipped) — answer-key grading, no code execution",
+                imported.problems.len(),
+                imported.skipped
+            );
+            imported.problems
+        }
+        other => bail!("unknown --format '{other}' (supported: lcb, gpqa)"),
+    };
     if let Some(n) = args.limit {
         problems.truncate(n);
     }
@@ -390,11 +417,20 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     // stdin-only runs keep their pre-functional harness hash (the fields are
     // skip_serialized when None).
     let any_functional = problems.iter().any(|p| p.is_functional());
+    let any_mcq = problems.iter().any(|p| p.answer_key.is_some());
+    if any_mcq && !recipes.is_empty() {
+        bail!(
+            "--cascade is not supported on multiple-choice problems: escalation is \
+             triggered by verifiable public-TEST failure, and MCQ problems have no \
+             executable tests. Run MCQ suites single-model."
+        );
+    }
     let harness = HarnessConfig {
         system_prompt: None,
         prompt_wrapper: PROMPT_WRAPPER.to_string(),
         prompt_wrapper_functional: any_functional
             .then(|| PROMPT_WRAPPER_FUNCTIONAL.to_string()),
+        prompt_wrapper_mcq: any_mcq.then(|| ato_bench::PROMPT_WRAPPER_MCQ.to_string()),
         functional_driver: any_functional
             .then(|| ato_bench::FUNCTIONAL_DRIVER_VERSION.to_string()),
         stop_tokens: Vec::new(),
@@ -463,7 +499,11 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         let mut receipts = Vec::with_capacity(problems.len());
         let mut totals = DispatchTotals::default();
         for (i, problem) in problems.iter().enumerate() {
-            let prompt = if problem.is_functional() {
+            let prompt = if problem.answer_key.is_some() {
+                // MCQ path — the cascade guard above means this arm is only
+                // reachable in single-model runs.
+                ato_bench::PROMPT_WRAPPER_MCQ.replace("{{problem}}", &problem.prompt)
+            } else if problem.is_functional() {
                 PROMPT_WRAPPER_FUNCTIONAL
                     .replace("{{problem}}", &problem.prompt)
                     .replace(
@@ -507,8 +547,11 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 model_cutoff: cutoff_info.as_ref().map(|c| c.cutoff.clone()),
                 sampling: harness.sampling.clone(),
             };
-            let receipt =
-                grade_problem(problem, &response, &ctx, &harness.grader, sandbox.as_ref());
+            let receipt = if problem.answer_key.is_some() {
+                ato_bench::grade_mcq(problem, &response, &ctx)
+            } else {
+                grade_problem(problem, &response, &ctx, &harness.grader, sandbox.as_ref())
+            };
             eprintln!(
                 "  [{}/{}] {} → {}",
                 i + 1,

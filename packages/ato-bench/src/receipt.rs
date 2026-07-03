@@ -129,6 +129,12 @@ pub struct HarnessConfig {
     /// changes bump the tag → the hash honestly changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functional_driver: Option<String>,
+    /// Prompt wrapper for multiple-choice problems (`grader::PROMPT_WRAPPER_MCQ`).
+    /// `None` when the run contains no MCQ problems — same hash-preservation
+    /// rule as the functional fields: exec-only runs keep their existing
+    /// harness hashes byte-for-byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_wrapper_mcq: Option<String>,
     /// Stop sequences passed to the model.
     #[serde(default)]
     pub stop_tokens: Vec<String>,
@@ -552,6 +558,7 @@ mod tests {
             system_prompt: None,
             prompt_wrapper: "{{problem}}".into(),
             prompt_wrapper_functional: None,
+            prompt_wrapper_mcq: None,
             functional_driver: None,
             stop_tokens: vec![],
             sampling: Sampling::default(),
@@ -612,6 +619,7 @@ mod tests {
                 system_prompt: None,
                 prompt_wrapper: "{{problem}}".into(),
                 prompt_wrapper_functional: None,
+                prompt_wrapper_mcq: None,
                 functional_driver: None,
                 stop_tokens: vec![],
                 sampling: Sampling::default(),
