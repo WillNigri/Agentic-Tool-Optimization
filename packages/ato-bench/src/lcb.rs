@@ -258,6 +258,7 @@ fn record_to_problem(
     opts: &LcbImportOptions,
 ) -> Result<Option<Problem>, ImportError> {
     let mut tests = decode_tests(&rec.public_test_cases)?;
+    let public_tests = tests.len();
     tests.extend(decode_tests(&rec.private_test_cases)?);
     let func_name = parse_func_name(&rec.metadata)?;
 
@@ -311,6 +312,7 @@ fn record_to_problem(
         // into a stdin-only run and flip its harness hash).
         func_name: if functional { func_name.clone() } else { None },
         starter_code: functional.then(|| rec.starter_code.clone()),
+        public_tests,
         metadata,
     }))
 }
@@ -470,6 +472,55 @@ mod tests {
         );
         assert_eq!(p.func_name, None);
         assert_eq!(p.starter_code, None);
+        assert_eq!(p.public_tests, 1);
+    }
+
+    #[test]
+    fn public_test_count_tracks_only_decoded_public_cases() {
+        let rec = LcbRecord {
+            question_title: "sum".into(),
+            question_content: "read two ints, print sum".into(),
+            platform: "codeforces".into(),
+            question_id: "pub-priv-1".into(),
+            contest_id: "c1".into(),
+            contest_date: "2024-09-15T00:00:00".into(),
+            starter_code: String::new(),
+            difficulty: "easy".into(),
+            public_test_cases: r#"[{"input":"2 3\n","output":"5\n","testtype":"stdin"}]"#.into(),
+            private_test_cases: encode_private(
+                r#"[{"input":"10 20\n","output":"30\n","testtype":"stdin"}]"#,
+            ),
+            metadata: "{}".into(),
+        };
+        let p = record_to_problem(&rec, &LcbImportOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.tests.len(), 2);
+        assert_eq!(p.public_tests, 1);
+    }
+
+    #[test]
+    fn private_only_record_has_zero_public_tests() {
+        let rec = LcbRecord {
+            question_title: "sum".into(),
+            question_content: "read two ints, print sum".into(),
+            platform: "codeforces".into(),
+            question_id: "priv-only-1".into(),
+            contest_id: "c1".into(),
+            contest_date: "2024-09-15T00:00:00".into(),
+            starter_code: String::new(),
+            difficulty: "easy".into(),
+            public_test_cases: String::new(),
+            private_test_cases: encode_private(
+                r#"[{"input":"10 20\n","output":"30\n","testtype":"stdin"}]"#,
+            ),
+            metadata: "{}".into(),
+        };
+        let p = record_to_problem(&rec, &LcbImportOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.tests.len(), 1);
+        assert_eq!(p.public_tests, 0);
     }
 
     #[test]

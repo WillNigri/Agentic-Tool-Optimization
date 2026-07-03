@@ -26,6 +26,7 @@ pub mod cutoffs;
 pub mod evidence;
 pub mod grader;
 pub mod lcb;
+pub mod orchestration;
 pub mod problem;
 pub mod receipt;
 pub mod sandbox;
@@ -35,10 +36,13 @@ pub mod stats;
 pub use cutoffs::{all_cutoffs, cutoff_for_model, CutoffEntry, CutoffKind};
 pub use evidence::{load_receipts, EvidenceGroup, EvidenceLoad, ModelEvidence};
 pub use grader::{
-    extract_code, grade_problem, GraderConfig, DEFAULT_EXTRACTION_REGEX,
+    extract_code, grade_problem, grade_problem_subset, GraderConfig, DEFAULT_EXTRACTION_REGEX,
     FUNCTIONAL_DRIVER_VERSION,
 };
 pub use lcb::{import_lcb_jsonl, ImportError, LcbImportOptions, LcbImportResult, LcbRecord};
+pub use orchestration::{
+    combined_cutoff, should_escalate, CascadeRecipe, OrchTaskInfo, ORCHESTRATION_VERSION,
+};
 pub use problem::{ComparisonMode, Language, Problem, TestCase};
 pub use receipt::{
     classify_contamination, is_parseable_cutoff, stable_hash, ContaminationFlag, DatasetSnapshot,

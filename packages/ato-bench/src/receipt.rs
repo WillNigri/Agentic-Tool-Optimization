@@ -305,6 +305,13 @@ pub fn is_parseable_cutoff(s: &str) -> bool {
     parse_date_bound(s, Bound::Start).is_some()
 }
 
+/// The comparable END-of-period bound of a cutoff date, for callers that
+/// need to order cutoffs under the classifier's conservative semantics
+/// (orchestration's latest-member-cutoff combine). None = unparseable.
+pub(crate) fn cutoff_end_bound(s: &str) -> Option<(i32, u32, u32)> {
+    parse_date_bound(s, Bound::End).map(|DateBound(y, m, d)| (y, m, d))
+}
+
 /// Classify a task's contamination status.
 ///
 /// A task counts as **Clean** only when its release date is strictly after the
@@ -361,6 +368,10 @@ pub struct TaskReceipt {
     pub grader_ms: u64,
     pub sandbox: SandboxReport,
     pub contamination: ContaminationFlag,
+    /// Present on orchestration (multi-model recipe) receipts only: which
+    /// path ran and the seat dispatch ids — the per-task audit trail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<crate::orchestration::OrchTaskInfo>,
 }
 
 impl TaskReceipt {

@@ -82,6 +82,13 @@ pub struct Problem {
     /// model for functional problems. Faithful passthrough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starter_code: Option<String>,
+    /// How many LEADING entries of `tests` are the problem's PUBLIC tests
+    /// (the importer appends public then private). Orchestration recipes use
+    /// public tests as a VERIFIABLE escalation/selection signal — the same
+    /// information a human contestant has. 0 = unknown/none (synthetic
+    /// fixtures, pre-field receipts): no signal, never a guess.
+    #[serde(default)]
+    pub public_tests: usize,
     /// Faithful passthrough of extra upstream fields (e.g. `difficulty`,
     /// `platform`). This is DATA, not curation — carried so later analysis can
     /// stratify without a re-fetch. Empty by default.
@@ -236,6 +243,7 @@ mod tests {
             release_date: None,
             func_name: None,
             starter_code: None,
+            public_tests: 0,
             metadata: BTreeMap::new(),
         };
         let json = serde_json::to_string(&p).unwrap();

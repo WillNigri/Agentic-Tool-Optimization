@@ -248,6 +248,7 @@ mod exec {
             starter_code: Some(
                 "class Solution:\n    def concatLists(self, a: List[int], b: List[int]) -> List[int]:\n        ".into(),
             ),
+            public_tests: 1,
             metadata: Default::default(),
         }
     }
