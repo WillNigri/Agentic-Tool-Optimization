@@ -111,11 +111,13 @@ pub struct RunArgs {
 
     /// Max output tokens per dispatch. Explicit + generous by default: a
     /// response truncated at the provider's cap loses its closing code fence
-    /// and the program can't be graded on its merits. Recorded in the
-    /// receipt's sampling (part of the harness hash) — 0 is rejected here so
-    /// the recorded value is always the value actually dispatched. Enforced
-    /// on API-key dispatches; CLI-subscription runtimes don't accept a cap,
-    /// so there it is advisory (same precedent as --temperature).
+    /// and the program can't be graded on its merits. On direct API
+    /// dispatches the cap is enforced AND recorded in the receipt's sampling
+    /// (part of the harness hash) — 0 is rejected here so the recorded value
+    /// is always the value actually dispatched. With --via-subscription-cli
+    /// the channel does not honor a cap at all, so this flag is IGNORED and
+    /// the receipt records NO max_tokens claim (recording an unenforced cap
+    /// would be a false claim).
     #[arg(long, default_value_t = 65_536, value_parser = clap::value_parser!(u64).range(1..))]
     max_tokens: u64,
 

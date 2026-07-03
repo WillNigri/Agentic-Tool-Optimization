@@ -624,9 +624,16 @@ mod tests {
         assert_ne!(h(&api), h(&sub));
         // channel: None must serialize ABSENT — byte-identical JSON to a
         // pre-channel-field Sampling, so every legacy harness hash is
-        // preserved.
+        // preserved. Pin the INVARIANT, not a substring (codex R1): a
+        // config deserialized from pre-field JSON (no `channel` key at
+        // all) must hash identically to one constructed today with
+        // channel: None.
         let json = serde_json::to_string(&api).unwrap();
         assert!(!json.contains("channel"));
+        let legacy_json = r#"{"temperature":0.0,"attempts":1}"#;
+        let legacy: Sampling = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.channel, None);
+        assert_eq!(h(&legacy), h(&api), "legacy harness hashes must be preserved");
         // and the round-trip keeps the distinction
         let back: Sampling = serde_json::from_str(&serde_json::to_string(&sub).unwrap()).unwrap();
         assert_eq!(back.channel.as_deref(), Some("subscription_cli"));
