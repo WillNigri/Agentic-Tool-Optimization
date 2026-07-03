@@ -37,11 +37,45 @@ pub enum RouteCmd {
     /// Recommend the best key-available model for a task from your LOCAL
     /// bench evidence, with the full transparent WHY. Advisory only.
     Explain(ExplainArgs),
-    /// Auto-apply routing decisions (Pro — ato-cloud).
-    Apply,
-    /// Continuous routing: re-evaluate on new evidence / on schedule (Pro —
-    /// ato-cloud).
-    Watch,
+    /// Auto-apply routing decisions (Pro — delegates to the ato-pro binary).
+    Apply(ApplyArgs),
+    /// Continuous routing: re-evaluate on new evidence on an interval (Pro —
+    /// delegates to the ato-pro binary).
+    Watch(WatchArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ApplyArgs {
+    /// The task text: routed by the FREE advisory, then dispatched by Pro.
+    pub task: String,
+    /// Extra receipt files/dirs forwarded to the advisory. Repeatable.
+    #[arg(long)]
+    pub receipts: Vec<PathBuf>,
+    /// Skip the interactive confirmation.
+    #[arg(long)]
+    pub yes: bool,
+    /// Print the advisory decision and stop — no dispatch.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct WatchArgs {
+    /// The task text to keep routed.
+    pub task: String,
+    /// Extra receipt files/dirs forwarded to the advisory. Repeatable.
+    #[arg(long)]
+    pub receipts: Vec<PathBuf>,
+    /// Seconds between evaluations (min 5).
+    #[arg(long, default_value_t = 300)]
+    pub interval_secs: u64,
+    /// Stop after N evaluations (0 = until ^C).
+    #[arg(long, default_value_t = 0)]
+    pub max_iterations: u64,
+    /// Dispatch via route-apply when the verdict CHANGES (baseline never
+    /// dispatches; inherits the paired-warnings hard block).
+    #[arg(long)]
+    pub apply: bool,
 }
 
 #[derive(Args, Debug)]
@@ -66,11 +100,13 @@ pub struct ExplainArgs {
     pub emit_toml: bool,
 }
 
-pub fn run(args: RouteArgs, db_path: &str) -> Result<()> {
+pub fn run(args: RouteArgs, db_path: &str, human: bool, quiet: bool) -> Result<()> {
     match args.cmd {
         RouteCmd::Explain(a) => explain(a, db_path),
-        // The gates ARE the implementation here: automation is Pro and lives
-        // in ato-cloud. A Pro-tier user is pointed at the ato-pro binary.
+        // Automation is Pro: the gate check runs here, the implementation
+        // lives in the ato-pro binary (pro_client subprocess delegation —
+        // the same pattern as the methodology Pro commands). No Pro logic
+        // in this repo, ever.
         //
         // Boundary note (war-room F4): `require_feature` uses the standard
         // tier mechanism, which may refresh the cached tier via the auth API
@@ -78,15 +114,48 @@ pub fn run(args: RouteArgs, db_path: &str) -> Result<()> {
         // "local evidence only" boundary applies to ROUTING EVIDENCE:
         // `route explain` performs zero network reads of any kind; the gate
         // check reads auth state, never evidence.
-        RouteCmd::Apply => {
+        RouteCmd::Apply(a) => {
             crate::tier::require_feature("route.apply")?;
-            println!("route apply is delivered via the ato-pro binary (`ato pro install`).");
-            Ok(())
+            let mut fwd: Vec<String> = vec![a.task];
+            for r in &a.receipts {
+                fwd.push("--receipts".into());
+                fwd.push(r.to_string_lossy().into_owned());
+            }
+            if a.yes {
+                fwd.push("--yes".into());
+            }
+            if a.dry_run {
+                fwd.push("--dry-run".into());
+            }
+            crate::pro_client::delegate(
+                "route-apply",
+                &fwd,
+                std::path::Path::new(db_path),
+                human,
+                quiet,
+            )
         }
-        RouteCmd::Watch => {
+        RouteCmd::Watch(a) => {
             crate::tier::require_feature("route.watch")?;
-            println!("route watch is delivered via the ato-pro binary (`ato pro install`).");
-            Ok(())
+            let mut fwd: Vec<String> = vec![a.task];
+            for r in &a.receipts {
+                fwd.push("--receipts".into());
+                fwd.push(r.to_string_lossy().into_owned());
+            }
+            fwd.push("--interval-secs".into());
+            fwd.push(a.interval_secs.to_string());
+            fwd.push("--max-iterations".into());
+            fwd.push(a.max_iterations.to_string());
+            if a.apply {
+                fwd.push("--apply".into());
+            }
+            crate::pro_client::delegate(
+                "route-watch",
+                &fwd,
+                std::path::Path::new(db_path),
+                human,
+                quiet,
+            )
         }
     }
 }

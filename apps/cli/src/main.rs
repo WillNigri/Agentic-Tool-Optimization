@@ -1562,7 +1562,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Commands::Route(args) => {
-            commands::route::run(args, &db_path.to_string_lossy())?;
+            commands::route::run(args, &db_path.to_string_lossy(), cli.human, cli.quiet)?;
             return Ok(());
         }
         Commands::Dispatches { sub } => match sub {
