@@ -484,7 +484,31 @@ fn pick_winner(
     for (rank, (i, pc)) in tested.iter().enumerate() {
         let holm_alpha = PAIRED_ALPHA / (m - rank) as f64;
         if pc.p_value >= holm_alpha {
-            break; // Holm walk ends at the first non-significant p
+            // Holm walk ends at the first non-significant p — but a raw-alpha
+            // near-miss is NEVER swallowed silently: the difference between
+            // "tied" and "separated but for the correction" is exactly what
+            // the operator needs to know to decide whether to bench more
+            // tasks. (Live case that forced this: fable-vs-sonnet 6-0,
+            // p=0.031, gated by m=3 -> needs p<0.0167.)
+            for (j, pc2) in tested.iter().skip(rank) {
+                if pc2.p_value < PAIRED_ALPHA {
+                    let c2 = &eligible[*j];
+                    paired_warnings.push(format!(
+                        "paired evidence vs {} ({}–{} discordants over {} common tasks, \
+                         p={:.3}) does NOT survive the Holm multiple-comparison \
+                         correction at m={} (needs p<{:.4}) — treated as tied. More \
+                         benched tasks would settle this.",
+                        c2.model,
+                        pc2.a_only_wins,
+                        pc2.b_only_wins,
+                        pc2.common_tasks,
+                        pc2.p_value,
+                        m,
+                        PAIRED_ALPHA / (m - rank) as f64
+                    ));
+                }
+            }
+            break;
         }
         let c = &eligible[*i];
         if pc.a_only_wins > pc.b_only_wins {
@@ -934,6 +958,14 @@ mod tests {
         let d = pick_winner(&eligible, &f);
         assert!(d.paired_separations.is_empty(), "Holm gates both marginals");
         assert_eq!(d.winner.model, "cheap1"); // cost tie-break as before
+        // ...but never silently: both raw-alpha near-misses are disclosed.
+        assert_eq!(
+            d.paired_warnings
+                .iter()
+                .filter(|w| w.contains("does NOT survive"))
+                .count(),
+            2
+        );
         // Single marginal test (m=1): raw alpha applies and separates.
         let eligible2 = vec![
             cand("front", 0.85, 0.70, 0.94, Some(0.15), None),
