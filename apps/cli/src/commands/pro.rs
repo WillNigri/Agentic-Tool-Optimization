@@ -15,7 +15,6 @@ pub(crate) fn cloud_base() -> String {
         .trim_end_matches('/')
         .to_string()
 }
-fn checkout_url() -> String { format!("{}/pro/checkout?source=cli", cloud_base()) }
 pub(crate) fn api_base() -> String { format!("{}/api", cloud_base()) }
 
 fn auth_file_path() -> PathBuf {
@@ -137,13 +136,67 @@ const FEATURES: &[FeatureInfo] = &[
 // ─── Handlers ─────────────────────────────────────────────────
 
 fn handle_enable() {
-    println!("Opening browser to ATO Pro checkout…");
-    let url = checkout_url();
-    if !open_browser(&url) {
-        eprintln!("Could not open browser. Visit:\n  {}", url);
-        std::process::exit(1);
+    // P6: the old target ({cloud_base}/pro/checkout) was a 404 — there is
+    // no such page. Signed-in users get a REAL Stripe checkout session via
+    // the billing API (the same call the desktop upgrade button makes);
+    // signed-out users land on the pricing page instead of an error.
+    match read_token() {
+        Some(token) => {
+            let client = match http_client() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            };
+            println!("Creating a Stripe checkout session…");
+            let resp = client
+                .post(format!("{}/billing/checkout", api_base()))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({
+                    "tier": "pro",
+                    "successUrl": "https://agentictool.ai/billing/success",
+                    "cancelUrl": "https://agentictool.ai/#pricing"
+                }))
+                .send();
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    let body: serde_json::Value = r.json().unwrap_or_default();
+                    match body.pointer("/data/url").and_then(|v| v.as_str()) {
+                        Some(url) => {
+                            if !open_browser(url) {
+                                eprintln!("Could not open browser. Visit:\n  {}", url);
+                            }
+                            println!("After paying, run `ato pro status` to confirm.");
+                        }
+                        None => {
+                            eprintln!("Billing returned no checkout URL. Try the desktop app (Settings → Cloud → Upgrade).");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                Ok(r) => {
+                    eprintln!(
+                        "Checkout failed (HTTP {}). Try the desktop app (Settings → Cloud → Upgrade) or https://agentictool.ai/#pricing",
+                        r.status().as_u16()
+                    );
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("Could not reach billing: {}. Visit https://agentictool.ai/#pricing", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        None => {
+            println!("Not signed in — opening the pricing page. Run `ato login` first for one-click checkout.");
+            let url = "https://agentictool.ai/#pricing";
+            if !open_browser(url) {
+                eprintln!("Could not open browser. Visit:\n  {}", url);
+                std::process::exit(1);
+            }
+        }
     }
-    println!("After paying, run `ato pro status` to confirm.");
 }
 
 fn handle_status() {
