@@ -98,13 +98,26 @@ pub struct RunArgs {
     #[arg(long, default_value_t = false)]
     provider_default_sampling: bool,
 
+    /// Dispatch through the vendor's subscription CLI (claude / codex /
+    /// gemini) instead of the API key — flat-rate billing for big runs.
+    /// HONESTY CONTRACT: sampling parameters and output caps are NOT
+    /// honored on this channel and the model version is whatever the CLI
+    /// reports; the receipt records channel="subscription_cli" (its own
+    /// harness hash) and requires --provider-default-sampling so the
+    /// operator acknowledges uncontrolled sampling. Costs recorded are
+    /// API-equivalent estimates, not billed dollars.
+    #[arg(long, default_value_t = false)]
+    via_subscription_cli: bool,
+
     /// Max output tokens per dispatch. Explicit + generous by default: a
     /// response truncated at the provider's cap loses its closing code fence
-    /// and the program can't be graded on its merits. Recorded in the
-    /// receipt's sampling (part of the harness hash) — 0 is rejected here so
-    /// the recorded value is always the value actually dispatched. Enforced
-    /// on API-key dispatches; CLI-subscription runtimes don't accept a cap,
-    /// so there it is advisory (same precedent as --temperature).
+    /// and the program can't be graded on its merits. On direct API
+    /// dispatches the cap is enforced AND recorded in the receipt's sampling
+    /// (part of the harness hash) — 0 is rejected here so the recorded value
+    /// is always the value actually dispatched. With --via-subscription-cli
+    /// the channel does not honor a cap at all, so this flag is IGNORED and
+    /// the receipt records NO max_tokens claim (recording an unenforced cap
+    /// would be a false claim).
     #[arg(long, default_value_t = 65_536, value_parser = clap::value_parser!(u64).range(1..))]
     max_tokens: u64,
 
@@ -359,6 +372,20 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     } else {
         Some(args.temperature)
     };
+    if args.via_subscription_cli && !recipes.is_empty() {
+        bail!(
+            "--via-subscription-cli does not support --cascade yet: escalation receipts \
+             need per-seat billing attribution that the CLI channel can't provide today. \
+             Run cascades on direct API dispatch."
+        );
+    }
+    if args.via_subscription_cli && !args.provider_default_sampling {
+        bail!(
+            "--via-subscription-cli runs on an uncontrolled channel: the CLI does not \
+             honor pinned sampling. Pass --provider-default-sampling to acknowledge, \
+             or drop --via-subscription-cli for a parameter-honoring API run."
+        );
+    }
     // Functional fields are set ONLY when functional problems actually run, so
     // stdin-only runs keep their pre-functional harness hash (the fields are
     // skip_serialized when None).
@@ -374,8 +401,13 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         sampling: Sampling {
             temperature: effective_temperature,
             top_p: None,
-            max_tokens: Some(args.max_tokens),
+            // On the subscription channel the cap env is not honored — a
+            // recorded cap the channel ignores would be a false claim.
+            max_tokens: (!args.via_subscription_cli).then_some(args.max_tokens),
             seed: None,
+            channel: args
+                .via_subscription_cli
+                .then(|| "subscription_cli".to_string()),
             attempts: 1,
         },
         grader: GraderConfig {
@@ -401,6 +433,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             })?
             .to_string();
         let cutoff_info = resolve_cutoff(model, &cutoff_overrides);
+        let dispatch_runtime = dispatch_runtime_for(&provider, args.via_subscription_cli)?;
         match effective_temperature {
             Some(t) => eprintln!(
                 "\n=== Benchmarking {model} ({provider}) over {} problems at temperature {t} ===",
@@ -443,7 +476,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             let wr_id = uuid::Uuid::new_v4().to_string();
             let (response, revision) = match dispatch_one(
                 &exe,
-                &provider,
+                &dispatch_runtime,
                 model,
                 &prompt,
                 db_path,
@@ -779,6 +812,27 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
 // seat would silently inherit the primary's transcript with no harness-hash
 // change — that would be an ORCHESTRATION_VERSION bump.
 #[allow(clippy::too_many_arguments)]
+/// The `ato dispatch` runtime for a bench leg. Direct API mode uses the
+/// provider slug itself; --via-subscription-cli maps to the vendor CLI
+/// runtime (flat-rate billing). Providers without a subscription CLI are
+/// an explicit error, not a silent API fallback — the operator chose the
+/// channel to control spend.
+fn dispatch_runtime_for(provider: &str, via_subscription_cli: bool) -> Result<String> {
+    if !via_subscription_cli {
+        return Ok(provider.to_string());
+    }
+    match provider {
+        "anthropic" => Ok("claude".to_string()),
+        "openai" => Ok("codex".to_string()),
+        "google" => Ok("gemini".to_string()),
+        other => bail!(
+            "--via-subscription-cli: no subscription CLI runtime for provider '{other}' \
+             (supported: anthropic->claude, openai->codex, google->gemini). Run this \
+             model without the flag for a direct API dispatch."
+        ),
+    }
+}
+
 fn dispatch_one(
     exe: &std::path::Path,
     runtime: &str,
@@ -851,6 +905,13 @@ fn print_scorecard(sc: &Scorecard, totals: &DispatchTotals) {
             "cutoff:    unknown — not in registry; contamination classifies 'unknown' \
              (`ato bench cutoffs`, or --model-cutoff to supply)"
         ),
+    }
+    if sc.harness.sampling.channel.as_deref() == Some("subscription_cli") {
+        println!(
+            "channel:   subscription CLI — UNCONTROLLED sampling (params/caps not \
+             honored; model version as reported by the CLI; costs are API-equivalent \
+             estimates, not billed dollars)"
+        );
     }
     println!("problems:  {n}");
     if clean.n == 0 {
@@ -989,4 +1050,21 @@ fn hex(bytes: &[u8]) -> String {
         s.push_str(&format!("{b:02x}"));
     }
     s
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_runtime_mapping() {
+        assert_eq!(dispatch_runtime_for("anthropic", false).unwrap(), "anthropic");
+        assert_eq!(dispatch_runtime_for("anthropic", true).unwrap(), "claude");
+        assert_eq!(dispatch_runtime_for("openai", true).unwrap(), "codex");
+        assert_eq!(dispatch_runtime_for("google", true).unwrap(), "gemini");
+        // no silent API fallback for providers without a subscription CLI
+        assert!(dispatch_runtime_for("minimax", true).is_err());
+        assert_eq!(dispatch_runtime_for("minimax", false).unwrap(), "minimax");
+    }
 }
