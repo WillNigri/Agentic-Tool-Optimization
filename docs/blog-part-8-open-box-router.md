@@ -1,4 +1,4 @@
-# Part 8 — We built an open-box model router in a day, and it immediately caught our own bugs
+# Part 8 — We turned ATO into an open-box model router, and it immediately caught our own bugs
 
 *2026-07-03 · the ATO blog series on receipts-first AI tooling ([Part 6: the methodology runner](./methodology-runner.md), [Part 7: grounding](./grounding.md))*
 
@@ -7,13 +7,20 @@ fans them across a multi-agent orchestration, and returns an answer with vendor-
 benchmark numbers attached — 93.2 on LiveCodeBench, per their own blog, reproducible by nobody
 outside their infrastructure. Maybe those numbers are real. That's exactly the problem: *maybe*.
 
-We think routing is too important to be a black box. So we built the opposite and shipped it to
-ATO's MIT repo: **benchmark the models you already have keys for, on a pinned public dataset,
-with a grader that executes code instead of asking a judge model to vibe-check it — then let the
-router pick, showing every number, hash, and warning behind the decision.**
+We think routing is too important to be a black box. So we built the opposite into ATO's MIT
+repo: **benchmark the models you already have keys for, on a pinned public dataset, with a grader
+that executes code instead of asking a judge model to vibe-check it — then let the router pick,
+showing every number, hash, and warning behind the decision.**
 
-This is the story of the first day, including the parts where our own tooling turned out to be
-broken. Especially those parts.
+Honesty about the timeline, since this post is about honesty: the router layer itself came
+together in a focused sprint, but only because months of ATO plumbing already existed under it —
+the multi-runtime dispatch layer with per-call receipts, the pricing registry, war-room reviews,
+the methodology runner's statistics. Roughly 70% was standing infrastructure; the last 30% — the
+verifiable grader, the contamination registry, the receipt hashes, the router — is what this post
+is about. That last mile being fast is itself the argument for receipts-first architecture.
+
+What follows is the story of that sprint, including the parts where our own tooling turned out
+to be broken. Especially those parts.
 
 ## The contract: every score carries the means to refute it
 
