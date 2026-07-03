@@ -50,6 +50,13 @@ curl -fsSL https://agentictool.ai/install.sh | sh && ato demo-war-room
 
 ---
 
+## What's new on main (unreleased)
+
+- **The open-box router.** `ato bench run` (verifiable sandboxed code-exec grading of pinned
+  LiveCodeBench slices, contamination-clean headlines, reproducibility hashes) + `ato route
+  explain` (transparent advisory over YOUR local receipts) + `--cascade` coordination benchmarks.
+  See [The open-box router](#the-open-box-router--bench-with-your-keys-route-with-receipts).
+
 ## What's new in v2.18.0
 
 - **Real-time team participation — now bidirectional.** Share any war-room, session, or chat into a team workspace and teammates see a live rich card (title, summary, tags, runtime badges, 👥 TEAM badge, member avatars) the moment it lands. Append a turn from the UI or CLI and every member's machine updates instantly — no refresh, both directions (HTTP append + Postgres NOTIFY + WebSocket push). Previously team shares were read-only snapshots. CLI: `ato war-rooms share <id> --team <slug>`, `ato sessions share`, `ato chats share`; append a turn live with `ato war-rooms append-event <id> --team <slug> --kind <kind> --json <payload>`. Requires Team tier + `ato login` on the prod app binary. Close summaries now prefer your **Claude Code subscription** (no API key billing): `ato war-rooms close <id> --coordinator claude`.
@@ -77,6 +84,58 @@ What you can't do without a cockpit:
 - **Bring API models in as full teammates.** Claude Code, Codex, Gemini CLI, Hermes, and OpenClaw already have hands — they ship with their own coding tool layer. The runtimes that don't are API providers without a first-party coding agent — Grok, MiniMax, DeepSeek, Qwen, GLM, Yi, Kimi — they hit a prompt-in, text-out endpoint with no built-in `read_file` / `grep` / `bash`. ATO wraps them with the same tool loop the CLI runtimes use, so a Grok or DeepSeek call can review code alongside Claude Code under identical rules + receipts. One war room, every seat with hands.
 
 All of it local. AES-256 at rest, OS-keychain master key with a rotation ledger (v2.7.14+). No cloud round-trip unless you opt in.
+
+---
+
+## The open-box router — bench with your keys, route with receipts
+
+Closed routers (Sakana's Fugu Ultra and friends) are a black box: tokens in, a model choice out,
+numbers you can't reproduce on infrastructure you can't see. ATO does the opposite. You benchmark
+the models **you have keys for** on a **pinned public dataset**, every score ships with the hashes
+to re-run it, and the router shows every number behind its pick.
+
+```bash
+# 1. Pin a LiveCodeBench slice yourself (we never vendor the corpus), bench your models
+ato bench run --dataset-file lcb-pin.jsonl \
+  --models "gemini-3-flash-preview,gpt-5,claude-sonnet-4-6,claude-fable-5" \
+  --provider-default-sampling --lcb-revision 0fe84c39…
+
+# 2. Ask the router. It reads YOUR local receipts — never a hosted leaderboard.
+ato route explain "solve a hard competitive programming problem"
+```
+
+```
+DECISION:  claude-sonnet-4-6 (anthropic)
+           ⚠ gemini-3-flash-preview, gpt-5, claude-fable-5 overlap the front-runner's
+             95% CI (accuracy cannot honestly separate them) — chosen by cost, then latency.
+
+    claude-fable-5           83.3%  CI [55.2%, 95.3%]  (10/12)  $0.1031/task   25s/task
+    gemini-3-flash-preview   83.3%  CI [55.2%, 95.3%]  (10/12, contamination-clean)  $0.0476/task   69s/task
+    gpt-5                    83.3%  CI [55.2%, 95.3%]  (10/12, contamination-clean)  $0.0720/task   93s/task
+    claude-sonnet-4-6        66.7%  CI [39.1%, 86.2%]  (8/12)   $0.0162/task   16s/task
+
+  dataset_hash: 0dd032dd…   harness_hash: 40dd5ac0…   env_hash: 66c5d96c…
+  re-run the evidence yourself: ato bench run --dataset-file <your pinned jsonl> --models …
+```
+
+Real run, real money (~$3), 12 real LiveCodeBench problems from after the models' training
+cutoffs. Three models tied; at n=12 the intervals overlap — so the router says so out loud and
+picks on price instead of pretending it can rank them. **That refusal to overclaim is the
+product.** Every scorecard records: pass-rate ± Wilson CI, a contamination-clean headline (task
+release dates vs vendor-stated training cutoffs, 32 models cited in `ato bench cutoffs`),
+cost/latency/tokens, sandboxed execution (network-off), and the dataset/harness/env hashes that
+make "62% on LiveCodeBench" mean something. Two numbers are only comparable when their hashes
+match — the router enforces that, and discloses what it skipped.
+
+It benches **coordinations** too: `--cascade "claude-sonnet-4-6->gemini-3-flash-preview"` runs a
+cheap-model-first recipe that escalates only when the answer fails the problem's public tests —
+a verifiable signal, no judge model — and scores it as a virtual model in the same table. (Our
+first cascade run lost to plain sonnet on cost-effectiveness, and the receipts show exactly which
+three problems fooled the public-test signal. Honest negatives are still receipts.)
+
+Advisory is free and local, always: `route explain` never dispatches, never reads a hosted
+leaderboard, and with zero local evidence it tells you to run `ato bench` — not to trust ours.
+Acting on routes automatically (`route apply`, continuous `route watch`) is ATO Pro.
 
 ---
 
