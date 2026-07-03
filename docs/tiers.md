@@ -82,6 +82,11 @@ The methodology runner is the headline Pro feature *positioning-wise*, but most 
 | **`ato evaluations methodology margin`** | Pro | Codified cost-ledger view. |
 | **`ato evaluations methodology schedule create`** | Pro | Codified scheduling. |
 | **`ato evaluations methodology diagnose`** (v2.11) | Pro | Codified learning loop. |
+| **`ato bench run` / `ato bench cutoffs`** (v2.19) | Free | Open-box benchmarking of YOUR key-available models on pinned public datasets (verifiable code-exec grading, contamination-clean headlines, reproducibility hashes). Run-your-own-tests is a primitive, never gated. |
+| **`ato route explain`** (v2.19) | Free | Transparent advisory over your LOCAL bench receipts — decision + why + hashes, never a hosted fallback, never a dispatch. |
+| **`--cascade` coordination benchmarks** (v2.19) | Free | Bench your own orchestration recipes as virtual models (verifiable public-test escalation). Free DIY forever; OUR curated recipe packs are the paid taste. |
+| **`ato route apply`** (v2.19, gate `route.apply`) | Pro | The advisory dispatched for you — confirmation gate, provenance stamped on the result. Delivered via the `ato-pro` binary. Free DIY: run `ato route explain --json`, read the decision, run `ato dispatch <provider> --model <pick>` yourself. |
+| **`ato route watch`** (gate `route.watch`, registered; delivery upcoming) | Pro | Continuous routing: re-evaluate as new evidence lands / on schedule. Free DIY: cron your own `route explain` + diff the JSON. |
 | **Provider keys (encrypted key store for cron usage-poller)** | Team | ATO holds user credentials → highest trust. |
 | **Team workspaces (multi-user)** | Team | Shared agents + skills across teammates. |
 | **Enterprise SSO** | Enterprise | SAML / OIDC. |
