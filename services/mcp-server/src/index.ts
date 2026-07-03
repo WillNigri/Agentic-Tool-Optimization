@@ -40,7 +40,7 @@ registerAuthoringTools(server);
 // MCP-only agent harnesses can call.
 registerSessionTools(server);
 registerPostsTools(server);
-// v2.10 — methodology runner MCP surface. Ten tools that mirror the
+// v2.10 — methodology runner MCP surface. Twelve tools that mirror the
 // `ato evaluations methodology` CLI so an AI agent can list /
 // adopt / score / fan-out / inspect methodologies through MCP.
 registerMethodologyTools(server);

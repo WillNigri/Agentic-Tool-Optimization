@@ -697,8 +697,24 @@ fn print_advisory(
             "  note: {skipped_receipts} receipt(s) in {skipped_groups} other hash group(s) were NOT comparable and NOT used."
         );
     }
-    println!("\nre-run the evidence yourself: ato bench run --dataset-file <your pinned jsonl> --models {}",
-        candidates.iter().map(|c| c.model.as_str()).collect::<Vec<_>>().join(","));
+    // Orchestration recipes are re-run with --cascade, not --models — an
+    // orch:cascade:v1:A->B id pasted into --models would just error.
+    let (recipes, plain): (Vec<&Candidate>, Vec<&Candidate>) = candidates
+        .iter()
+        .partition(|c| c.model.starts_with("orch:"));
+    let mut rerun = String::from("re-run the evidence yourself: ato bench run --dataset-file <your pinned jsonl>");
+    if !plain.is_empty() {
+        rerun.push_str(&format!(
+            " --models {}",
+            plain.iter().map(|c| c.model.as_str()).collect::<Vec<_>>().join(",")
+        ));
+    }
+    for r in &recipes {
+        if let Some(spec) = r.model.strip_prefix("orch:cascade:v1:") {
+            rerun.push_str(&format!(" --cascade \"{spec}\""));
+        }
+    }
+    println!("\n{rerun}");
     println!("advisory only — ATO did not dispatch anything. Auto-apply/continuous routing = `route apply`/`route watch` (Pro).");
     println!("───────────────────────────────────────────");
 }
