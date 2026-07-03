@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import { useCloudStore, initializeCloudAuth } from '@/stores/useCloudStore';
 import { getGitHubAuthUrl } from '@/lib/cloud-api';
 import EmbedKeyCard from './EmbedKeyCard';
+import AccountCard from './AccountCard';
 
 type AuthMode = 'login' | 'register';
 
@@ -219,6 +220,14 @@ export default function CloudAuth() {
         {/* #86 — SDK trace key surface for the Onboarding ATO_API_KEY workflow.
             R1 fix — pass userId so the query cache is scoped per-account
             (logout+login as another account must NOT show the previous key). */}
+        {/* P6 — Account & subscription: the always-available place to see
+            your plan and upgrade / manage billing. The trial banner is a
+            moment; this card is the destination. */}
+        <AccountCard
+          subscriptionTier={user?.subscription_tier as any}
+          email={user?.email}
+        />
+
         <EmbedKeyCard
           subscriptionTier={user?.subscription_tier as any}
           userId={user?.id}

@@ -242,3 +242,53 @@ export async function startCheckout(
   await openExternal(target.href);
   return { kind: "stripe-opened" };
 }
+
+
+/** P6 — Stripe customer portal for paying users (manage / cancel / update
+ *  card). POSTs /api/billing/portal and opens the returned URL. A 400
+ *  means no billing profile exists yet (never paid) — callers should be
+ *  showing Upgrade instead of Manage in that state, so surface the
+ *  message as a notice rather than throwing. */
+export async function openBillingPortal(jwt: string): Promise<{ ok: boolean; notice?: string }> {
+  if (!jwt) {
+    return { ok: false, notice: "Sign in to manage billing." };
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${CLOUD_API_URL}/api/billing/portal`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${jwt}`,
+      },
+      body: JSON.stringify({}),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      notice:
+        err instanceof Error && err.message
+          ? `Couldn't reach billing (${err.message}).`
+          : "Couldn't reach billing.",
+    };
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    /* non-JSON error body — handled below */
+  }
+  const url =
+    body && typeof body === "object"
+      ? ((body as { data?: { url?: string } }).data?.url ?? null)
+      : null;
+  if (response.ok && url) {
+    await openExternal(url);
+    return { ok: true };
+  }
+  const message =
+    body && typeof body === "object"
+      ? ((body as { error?: { message?: string } }).error?.message ?? null)
+      : null;
+  return { ok: false, notice: message ?? `Billing portal failed (HTTP ${response.status}).` };
+}
