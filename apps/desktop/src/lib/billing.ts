@@ -307,13 +307,15 @@ export async function openBillingPortal(jwt: string): Promise<{ ok: boolean; not
     // Same anti-phishing gate as checkout: the portal host is fixed by
     // Stripe — anything else means a tampered response, and we refuse
     // to hand the user's browser to it.
-    let host: string | null = null;
+    let target: URL | null = null;
     try {
-      host = new URL(url).host;
+      target = new URL(url);
     } catch {
       /* malformed — refused below */
     }
-    if (host !== STRIPE_PORTAL_HOST) {
+    // protocol + hostname, exactly checkout's gate (codex P6 R2:
+    // host-only would still accept http://billing.stripe.com).
+    if (!target || target.protocol !== "https:" || target.hostname !== STRIPE_PORTAL_HOST) {
       return { ok: false, notice: "Billing returned an unexpected portal URL — refused to open it." };
     }
     await openExternal(url);
