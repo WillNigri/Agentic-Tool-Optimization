@@ -7706,14 +7706,16 @@ async fn classify_should_fire(
                 "fireworks"=> "https://api.fireworks.ai/inference/v1/chat/completions",
                 _ => return Err(format!("classifier provider not supported: {}", provider)),
             };
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "model": model,
-                "max_tokens": 8,
                 "messages": [
                     { "role": "system", "content": system },
                     { "role": "user", "content": user },
                 ],
             });
+            // Cap param is per-provider (gpt-5-class 400s on `max_tokens`).
+            payload[if provider == "openai" { "max_completion_tokens" } else { "max_tokens" }] =
+                serde_json::json!(8);
             let r = client
                 .post(url)
                 .bearer_auth(&api_key)

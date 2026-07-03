@@ -26,6 +26,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+
 /// Run a dispatch with a permission-aware tool registry available to
 /// the model. Async mirror of `apps/cli/src/api_dispatch_tools.rs::
 /// dispatch_with_tools`. The `tools` parameter is caller-provided
@@ -559,8 +560,10 @@ impl Conversation {
                 let mut body = serde_json::json!({
                     "model": model,
                     "messages": messages,
-                    "max_tokens": 8192,
                 });
+                // Cap param is per-provider (gpt-5-class 400s on `max_tokens`).
+                body[crate::api_dispatch::output_cap_param(provider.slug)] =
+                    serde_json::json!(8192);
                 if !suppress_tools {
                     let oa_tools: Vec<serde_json::Value> = tools
                         .iter()

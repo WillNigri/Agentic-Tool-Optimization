@@ -56,7 +56,20 @@ fn to_hex(bytes: &[u8]) -> String {
 /// bit-reproducible and repeated attempts should report a distribution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sampling {
-    pub temperature: f64,
+    /// `None` = provider-default sampling: gpt-5-class and fable-class
+    /// reasoning models REJECT a pinned temperature outright (HTTP 400,
+    /// found live 2026-07-02), so temp-0 reproducibility physically cannot
+    /// apply to them.
+    ///
+    /// Serialization contract (gemini R4 caught the round-trip collapse):
+    /// `None` serializes as an EXPLICIT `null` — never skipped — because an
+    /// absent field means "written before this was optional" and
+    /// deserializes as the old pinned-0.0 meaning. Old receipts never
+    /// contain null, so all three states stay distinct: `0.0` (pinned,
+    /// byte-identical hash to pre-Option receipts), `null` (provider
+    /// default, its own hash, round-trips), absent (legacy → Some(0.0)).
+    #[serde(default = "default_temperature")]
+    pub temperature: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,10 +81,14 @@ pub struct Sampling {
     pub attempts: u32,
 }
 
+fn default_temperature() -> Option<f64> {
+    Some(0.0)
+}
+
 impl Default for Sampling {
     fn default() -> Self {
         Self {
-            temperature: 0.0,
+            temperature: Some(0.0),
             top_p: None,
             max_tokens: None,
             seed: None,
@@ -529,10 +546,36 @@ mod tests {
     }
 
     #[test]
+    fn temperature_states_round_trip_distinctly() {
+        // gemini R4: skip_serializing_if made None collapse to Some(0.0)
+        // after a JSON round-trip — a provider-default receipt silently
+        // became temp-pinned on reload. All three states must survive.
+        let pinned = Sampling::default(); // Some(0.0)
+        let json = serde_json::to_string(&pinned).unwrap();
+        assert!(json.contains("\"temperature\":0.0"), "byte-stable pinned form: {json}");
+        let back: Sampling = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.temperature, Some(0.0));
+
+        let provider_default = Sampling { temperature: None, ..Sampling::default() };
+        let json = serde_json::to_string(&provider_default).unwrap();
+        assert!(json.contains("\"temperature\":null"), "explicit null, never skipped: {json}");
+        let back: Sampling = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.temperature, None, "None must round-trip, not collapse to Some(0.0)");
+
+        // Legacy receipt without the field → the old pinned-0.0 meaning.
+        let legacy = r#"{"attempts":1}"#;
+        let back: Sampling = serde_json::from_str(legacy).unwrap();
+        assert_eq!(back.temperature, Some(0.0));
+
+        // The hashes of pinned vs provider-default differ (different measurement).
+        assert_ne!(stable_hash(&pinned), stable_hash(&provider_default));
+    }
+
+    #[test]
     fn sampling_default_is_one_attempt_temp_zero() {
         let s = Sampling::default();
         assert_eq!(s.attempts, 1);
-        assert_eq!(s.temperature, 0.0);
+        assert_eq!(s.temperature, Some(0.0));
         assert!(s.seed.is_none());
     }
 }
