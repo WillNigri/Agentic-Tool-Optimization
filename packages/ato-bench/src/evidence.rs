@@ -28,6 +28,12 @@ pub struct ModelEvidence {
     pub receipts: usize,
     pub latest_run_date: String,
     pub totals: Option<RunTotals>,
+    /// Distinct training-cutoff dates found across this model's merged
+    /// receipts, populated ONLY when they differ (cutoff drift). Receipts
+    /// benched under different cutoffs classify different clean subsets —
+    /// the merged clean rate mixes denominators and the reader must know.
+    /// Receipts with no cutoff at all contribute "(none)". None = no drift.
+    pub cutoff_drift: Option<Vec<String>>,
 }
 
 pub fn load_receipts(paths: &[PathBuf]) -> EvidenceLoad {
@@ -87,11 +93,20 @@ pub fn load_receipts(paths: &[PathBuf]) -> EvidenceLoad {
 impl EvidenceGroup {
     pub fn model_evidence(&self) -> Vec<ModelEvidence> {
         let mut merged: BTreeMap<(String, String), ModelEvidence> = BTreeMap::new();
+        let mut cutoffs_seen: BTreeMap<(String, String), std::collections::BTreeSet<String>> =
+            BTreeMap::new();
 
         for scorecard in &self.scorecards {
             let clean = scorecard.clean_pass_rate(crate::stats::Z_95);
             let all = scorecard.pass_rate(crate::stats::Z_95);
             let key = (scorecard.provider.clone(), scorecard.model.clone());
+            cutoffs_seen.entry(key.clone()).or_default().insert(
+                scorecard
+                    .model_cutoff
+                    .as_ref()
+                    .map(|c| c.cutoff.clone())
+                    .unwrap_or_else(|| "(none)".to_string()),
+            );
 
             if let Some(existing) = merged.get_mut(&key) {
                 existing.clean_passes += clean.passes;
@@ -125,11 +140,19 @@ impl EvidenceGroup {
                         receipts: 1,
                         latest_run_date: scorecard.dataset.run_date.clone(),
                         totals: scorecard.totals.clone(),
+                        cutoff_drift: None,
                     },
                 );
             }
         }
 
+        for (key, ev) in merged.iter_mut() {
+            if let Some(set) = cutoffs_seen.get(key) {
+                if set.len() > 1 {
+                    ev.cutoff_drift = Some(set.iter().cloned().collect());
+                }
+            }
+        }
         merged.into_values().collect()
     }
 
@@ -437,6 +460,45 @@ mod tests {
     }
 
     #[test]
+    fn cutoff_drift_detected_across_merged_receipts() {
+        use crate::scorecard::{CutoffOrigin, ModelCutoffInfo};
+        let cutoff = |date: &str| {
+            Some(ModelCutoffInfo {
+                cutoff: date.into(),
+                kind: "training_data".into(),
+                source: "https://vendor.example/cutoffs".into(),
+                origin: CutoffOrigin::Registry,
+            })
+        };
+        let mut a1 = scorecard("model-a", "provider-a", "2026-07-01", "lcb");
+        a1.model_cutoff = cutoff("2025-01");
+        let mut a2 = scorecard("model-a", "provider-a", "2026-07-03", "lcb");
+        a2.model_cutoff = cutoff("2025-03"); // registry updated between runs
+        // model-b: same cutoff twice -> no drift
+        let mut b1 = scorecard("model-b", "provider-a", "2026-07-01", "lcb");
+        b1.model_cutoff = cutoff("2025-01");
+        let mut b2 = scorecard("model-b", "provider-a", "2026-07-03", "lcb");
+        b2.model_cutoff = cutoff("2025-01");
+        // model-c: cutoff appears mid-history (None then Some) -> drift too
+        let c1 = scorecard("model-c", "provider-a", "2026-07-01", "lcb");
+        let mut c2 = scorecard("model-c", "provider-a", "2026-07-03", "lcb");
+        c2.model_cutoff = cutoff("2025-01");
+
+        let g = group_of(vec![a1, a2, b1, b2, c1, c2]);
+        let evidence = g.model_evidence();
+        let by_model = |m: &str| evidence.iter().find(|e| e.model == m).unwrap().clone();
+        assert_eq!(
+            by_model("model-a").cutoff_drift,
+            Some(vec!["2025-01".to_string(), "2025-03".to_string()])
+        );
+        assert_eq!(by_model("model-b").cutoff_drift, None);
+        assert_eq!(
+            by_model("model-c").cutoff_drift,
+            Some(vec!["(none)".to_string(), "2025-01".to_string()])
+        );
+    }
+
+    #[test]
     fn paired_comparison_none_for_missing_model_or_no_overlap() {
         let a = scorecard_with_receipts("model-a", vec![receipt("t1", true, ContaminationFlag::Clean)]);
         let b = scorecard_with_receipts("model-b", vec![receipt("t2", true, ContaminationFlag::Clean)]);
@@ -510,6 +572,7 @@ mod tests {
                 all_n: 5,
                 receipts: 2,
                 latest_run_date: "2026-07-03".into(),
+                cutoff_drift: None,
                 totals: Some(RunTotals {
                     cost_usd: 0.5,
                     dispatch_ms: 300,
