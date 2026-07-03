@@ -113,6 +113,10 @@ struct Candidate {
     latest_run_date: String,
     /// USD per scorable task, when the receipts recorded run accounting.
     cost_per_task: Option<f64>,
+    /// Distinct cutoffs across this model's merged receipts when they
+    /// differ — the clean denominator mixes classifications (evidence.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cutoff_drift: Option<Vec<String>>,
     /// Dispatch milliseconds per scorable task, same condition.
     ms_per_task: Option<f64>,
 }
@@ -140,6 +144,18 @@ fn group_rank_key(
     (keyed_count.min(2), depth, keyed_count, latest)
 }
 
+/// The cutoff-drift disclosure line, pure for testability (codex R1 on
+/// PR #179: the output contract needs pinning, not just the bookkeeping).
+fn cutoff_drift_note(model: &str, distinct_cutoffs: &[String]) -> String {
+    format!(
+        "{}: receipts merged across DIFFERING training cutoffs ({}) — the \
+         contamination-clean denominator mixes classifications; re-bench \
+         under the current registry for a single-basis number.",
+        model,
+        distinct_cutoffs.join(", ")
+    )
+}
+
 fn candidate_from(ev: &ModelEvidence, key_available: bool) -> Candidate {
     // Contamination-clean is the headline basis; when no clean tasks exist
     // the all-scorable rate is used and LABELLED — never silently.
@@ -165,6 +181,7 @@ fn candidate_from(ev: &ModelEvidence, key_available: bool) -> Candidate {
         receipts: ev.receipts,
         latest_run_date: ev.latest_run_date.clone(),
         cost_per_task: ev.totals.as_ref().and_then(|t| per_task(t.cost_usd)),
+        cutoff_drift: ev.cutoff_drift.clone(),
         ms_per_task: ev.totals.as_ref().and_then(|t| per_task(t.dispatch_ms as f64)),
     }
 }
@@ -299,6 +316,17 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     let mixed_bases = eligible
         .iter()
         .any(|c| c.rate_basis != eligible[0].rate_basis);
+    // Cutoff drift (backlog #7): receipts for one model benched under
+    // different training cutoffs classify different clean subsets — the
+    // merged clean rate mixes denominators. Advisory-fatal? No — but loud.
+    let cutoff_drift_notes: Vec<String> = candidates
+        .iter()
+        .filter_map(|c| {
+            c.cutoff_drift
+                .as_ref()
+                .map(|set| cutoff_drift_note(&c.model, set))
+        })
+        .collect();
 
     // 5. Emit. With --json the TOML snippet rides INSIDE the JSON (a mixed
     //    stdout stream would be parseable by neither consumer).
@@ -313,6 +341,7 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
             "paired_separations": decision.paired_separations,
             "paired_warnings": decision.paired_warnings,
             "mixed_rate_bases": mixed_bases,
+            "cutoff_drift": cutoff_drift_notes,
             "candidates": candidates,
             "evidence": {
                 "dataset_hash": chosen.dataset_hash,
@@ -328,6 +357,9 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
         }
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
+        for note in &cutoff_drift_notes {
+            crate::output::emit_human(&format!("[cutoff-drift ⚠] {}", note));
+        }
         for sep in &decision.paired_separations {
             crate::output::emit_human(&format!("[paired] {}", sep.note));
         }
@@ -714,6 +746,7 @@ mod tests {
             receipts: 1,
             latest_run_date: "2026-07-02".into(),
             cost_per_task: cost,
+            cutoff_drift: None,
             ms_per_task: ms,
         }
     }
@@ -807,6 +840,7 @@ mod tests {
             receipts: 1,
             latest_run_date: date.into(),
             totals: None,
+            cutoff_drift: None,
         }
     }
 
@@ -975,6 +1009,27 @@ mod tests {
         let d2 = pick_winner(&eligible2, &f2);
         assert_eq!(d2.paired_separations.len(), 1);
         assert_eq!(d2.winner.model, "front");
+    }
+
+    #[test]
+    fn cutoff_drift_output_contract() {
+        // serde: absent when None (zero noise), present when drifting.
+        let clean = cand("clean", 0.8, 0.6, 0.9, None, None);
+        let v = serde_json::to_value(&clean).unwrap();
+        assert!(v.get("cutoff_drift").is_none(), "None must be skipped");
+        let mut drifting = cand("drifty", 0.8, 0.6, 0.9, None, None);
+        drifting.cutoff_drift = Some(vec!["2025-01".into(), "2025-03".into()]);
+        let v = serde_json::to_value(&drifting).unwrap();
+        assert_eq!(
+            v["cutoff_drift"],
+            serde_json::json!(["2025-01", "2025-03"])
+        );
+        // the disclosure line names the model, lists the cutoffs, and
+        // carries the remedy.
+        let note = cutoff_drift_note("drifty", &["2025-01".into(), "2025-03".into()]);
+        assert!(note.starts_with("drifty:"));
+        assert!(note.contains("2025-01, 2025-03"));
+        assert!(note.contains("re-bench"));
     }
 
     #[test]
