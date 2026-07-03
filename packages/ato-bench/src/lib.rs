@@ -34,7 +34,8 @@ pub mod scorecard;
 pub mod stats;
 
 pub use cutoffs::{all_cutoffs, cutoff_for_model, CutoffEntry, CutoffKind};
-pub use evidence::{load_receipts, EvidenceGroup, EvidenceLoad, ModelEvidence};
+pub use stats::mcnemar_exact_p;
+pub use evidence::{load_receipts, EvidenceGroup, EvidenceLoad, ModelEvidence, PairedComparison};
 pub use grader::{
     extract_code, grade_problem, grade_problem_subset, GraderConfig, DEFAULT_EXTRACTION_REGEX,
     FUNCTIONAL_DRIVER_VERSION,
