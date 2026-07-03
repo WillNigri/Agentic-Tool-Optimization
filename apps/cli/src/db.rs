@@ -338,6 +338,64 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
         );
     }
 
+    // cost_recompute_v2 (2026-07-03 cost-integrity audit) — v1 skipped any
+    // row with a non-NULL cache field, but Anthropic responses report
+    // cache_creation_input_tokens: 0 (Some(0), not NULL), so every anthropic
+    // row was excluded. Combined with claude-fable-5 missing from the pricing
+    // registry, all fable API spend showed as NULL → "$? (pricing missing)"
+    // and $0 in Insights. This pass fills NULL costs for ALL rows, pricing
+    // cache classes properly. It cannot recover thinking tokens that old
+    // rows never recorded — those stay undercounted; only rows written after
+    // the thinking-capture fix are billing-true.
+    let v2_done: bool = conn
+        .query_row(
+            "SELECT 1 FROM ato_meta WHERE key = 'cost_recompute_v2'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !v2_done {
+        let candidates: Vec<(String, String, i64, i64, Option<i64>, Option<i64>)> = conn
+            .prepare(
+                "SELECT id, model, tokens_in, tokens_out,
+                        cache_creation_tokens, cache_read_tokens
+                   FROM execution_logs
+                  WHERE cost_usd_estimated IS NULL
+                    AND tokens_in IS NOT NULL
+                    AND tokens_out IS NOT NULL
+                    AND model IS NOT NULL
+                    AND model != ''",
+            )
+            .map(|mut stmt| {
+                stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?, r.get::<_, i64>(3)?,
+                        r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(5)?))
+                })
+                .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())
+                .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        for (id, model, tin, tout, cc, cr) in candidates {
+            let tc = ato_pricing::TokenClasses {
+                tokens_in: tin,
+                tokens_out: tout,
+                cache_creation_in: cc,
+                cache_read_in: cr,
+            };
+            if let Some(cost) = ato_pricing::cost_from_token_classes(&model, &tc) {
+                let _ = conn.execute(
+                    "UPDATE execution_logs SET cost_usd_estimated = ?1 WHERE id = ?2",
+                    rusqlite::params![cost, id],
+                );
+            }
+        }
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO ato_meta (key, value) VALUES ('cost_recompute_v2', '1')",
+            [],
+        );
+    }
+
     // v2.16 PR-3 — repo_root column on missions (per_agent_worktree
     // support). Same CLI-only guard pattern: fails silently when the
     // column already exists (desktop migration applied it first).

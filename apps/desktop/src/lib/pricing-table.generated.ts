@@ -2,9 +2,13 @@
 // SOURCE OF TRUTH: packages/ato-pricing/src/lib.rs::MODEL_PRICES — DO NOT EDIT BY HAND.
 // Per-million-token (input, output) USD pricing.
 export const PRICING_PER_M_TOKENS: Record<string, { in: number; out: number }> = {
-  "claude-opus-4-8": { in: 15, out: 75 },
-  "claude-opus-4-7": { in: 15, out: 75 },
-  "claude-opus-4-6": { in: 15, out: 75 },
+  "claude-fable-5": { in: 10, out: 50 },
+  "claude-mythos-5": { in: 10, out: 50 },
+  "claude-opus-4-8": { in: 5, out: 25 },
+  "claude-opus-4-7": { in: 5, out: 25 },
+  "claude-opus-4-6": { in: 5, out: 25 },
+  "claude-opus-4-5": { in: 5, out: 25 },
+  "claude-sonnet-5": { in: 2, out: 10 },
   "claude-sonnet-4-6": { in: 3, out: 15 },
   "claude-sonnet-4-5": { in: 3, out: 15 },
   "claude-haiku-4-5": { in: 1, out: 5 },

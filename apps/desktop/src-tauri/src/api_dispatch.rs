@@ -396,7 +396,19 @@ fn parse_response(
         // cache_read_input_tokens are SEPARATE billing classes. input_tokens
         // does NOT include the cache classes.
         let tokens_in = usage["input_tokens"].as_i64();
-        let tokens_out = usage["output_tokens"].as_i64();
+        // Fable/Mythos-class usage adds output_tokens_details.thinking_tokens.
+        // Unlike OpenAI (whose completion_tokens_details.reasoning_tokens is a
+        // BREAKDOWN of completion_tokens), Anthropic bills thinking ADDITIVELY:
+        // usage.output_tokens EXCLUDES it. Verified 2026-07-03 by console
+        // reconciliation — billed output exceeded recorded output by exactly
+        // the thinking sum (~50k over the n=49 fable battle). tokens_out is
+        // billing-true (visible + thinking); the split is kept in
+        // reasoning_tokens for observability, mirroring the gemini
+        // thoughtsTokenCount treatment (v2.7.15).
+        let thinking_tokens = usage["output_tokens_details"]["thinking_tokens"].as_i64();
+        let tokens_out = usage["output_tokens"]
+            .as_i64()
+            .map(|out| out + thinking_tokens.unwrap_or(0));
         let cache_creation_tokens = usage["cache_creation_input_tokens"].as_i64();
         let cache_read_tokens = usage["cache_read_input_tokens"].as_i64();
         let stop_reason = payload["stop_reason"].as_str().unwrap_or("");
@@ -416,7 +428,7 @@ fn parse_response(
             tokens_out,
             cache_creation_tokens,
             cache_read_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: thinking_tokens,
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
