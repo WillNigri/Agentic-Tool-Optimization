@@ -18,9 +18,10 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use ato_bench::{
-    all_cutoffs, cutoff_for_model, grade_problem, import_lcb_jsonl, is_parseable_cutoff,
-    select_sandbox, CutoffOrigin, DatasetSnapshot, ExecEnv, ExecLimits, GraderConfig,
-    HarnessConfig, LcbImportOptions, ModelCutoffInfo, RunContext, Sampling, SandboxOptions,
+    all_cutoffs, combined_cutoff, cutoff_for_model, grade_problem, grade_problem_subset,
+    import_lcb_jsonl, is_parseable_cutoff, select_sandbox, should_escalate, CascadeRecipe,
+    CutoffOrigin, DatasetSnapshot, ExecEnv, ExecLimits, GraderConfig, HarnessConfig,
+    LcbImportOptions, ModelCutoffInfo, OrchTaskInfo, RunContext, Sampling, SandboxOptions,
     Scorecard, Z_95,
 };
 use clap::Args;
@@ -68,8 +69,9 @@ pub struct RunArgs {
     fetch_url: Option<String>,
 
     /// Comma-separated model ids you have keys for (e.g.
-    /// "gemini-3-flash-preview,claude-sonnet-4-6").
-    #[arg(long)]
+    /// "gemini-3-flash-preview,claude-sonnet-4-6"). May be empty when
+    /// --cascade recipes are given.
+    #[arg(long, default_value = "")]
     models: String,
 
     /// Upstream LCB version tag, recorded on the scorecard (e.g. release_v6).
@@ -135,11 +137,21 @@ pub struct RunArgs {
     /// (~/.ato/bench/receipts) that `ato route` reads as evidence.
     #[arg(long, default_value_t = false)]
     no_save: bool,
+
+    /// Bench a CASCADE orchestration as a virtual model: "<primary>-><escalation>".
+    /// The primary answers first (identical prompts to a single-model run);
+    /// its code runs against the problem's PUBLIC tests — pass = keep, any
+    /// failure or no public signal = escalate. Both dispatches are billed.
+    /// Repeatable; runs alongside --models in the same evidence group.
+    #[arg(long = "cascade", value_name = "PRIMARY->ESCALATION")]
+    cascades: Vec<String>,
 }
 
 /// The JSON receipt `ato dispatch` prints to stdout.
 #[derive(Debug, Deserialize)]
 struct DispatchReceipt {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     response: Option<String>,
     #[serde(default)]
@@ -317,17 +329,26 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if models.is_empty() {
-        bail!("no models given (--models)");
+    let recipes: Vec<CascadeRecipe> = args
+        .cascades
+        .iter()
+        .map(|s| CascadeRecipe::parse(s).map_err(|e| anyhow!(e)))
+        .collect::<Result<_>>()?;
+    let cascade_members: Vec<String> = recipes
+        .iter()
+        .flat_map(|r| r.members().map(String::from))
+        .collect();
+    if models.is_empty() && recipes.is_empty() {
+        bail!("no models given (--models) and no --cascade recipes");
     }
     // Every override must name a model in this run. A typo'd key would
     // otherwise be silently ignored while the registry (or nothing) decides
     // contamination — the operator would believe their stricter cutoff was in
     // force when it wasn't.
     for key in cutoff_overrides.keys() {
-        if !models.iter().any(|m| m == key) {
+        if !models.iter().any(|m| m == key) && !cascade_members.iter().any(|m| m == key) {
             bail!(
-                "--model-cutoff given for '{key}', which is not in --models ({})",
+                "--model-cutoff given for '{key}', which is not in --models ({}) or any --cascade member",
                 models.join(",")
             );
         }
@@ -483,6 +504,229 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             model_cutoff: cutoff_info.clone(),
             // Run accounting for `ato route` cost/latency tie-breaking. NOT
             // part of any hash — run metadata, not measurement.
+            totals: Some(ato_bench::RunTotals {
+                cost_usd: totals.cost_usd,
+                dispatch_ms: totals.dispatch_ms,
+                tokens_in: totals.tokens_in,
+                tokens_out: totals.tokens_out,
+                dispatch_errors: totals.dispatch_errors,
+            }),
+            receipts,
+        };
+        print_scorecard(&sc, &totals);
+        if !args.no_save {
+            match save_receipt(&sc) {
+                Ok(path) => eprintln!("Receipt saved to {} (evidence for `ato route`)", path.display()),
+                Err(e) => eprintln!("warning: could not save receipt to the local store: {e}"),
+            }
+        }
+        scorecards.push(sc);
+    }
+
+    // ---- cascade orchestrations: benched as virtual models in the SAME
+    // evidence group (same dataset/harness/env hashes) as the singles. ----
+    for recipe in &recipes {
+        let member_providers: Vec<String> = recipe
+            .members()
+            .iter()
+            .map(|m| {
+                ato_pricing::provider_for_model(m)
+                    .ok_or_else(|| {
+                        anyhow!("unknown provider for cascade member '{m}' — is it in the pricing registry?")
+                    })
+                    .map(str::to_string)
+            })
+            .collect::<Result<_>>()?;
+        let provider_label = member_providers.join(",");
+        let member_cutoffs: Vec<Option<ModelCutoffInfo>> = recipe
+            .members()
+            .iter()
+            .map(|m| resolve_cutoff(m, &cutoff_overrides))
+            .collect();
+        let combined = combined_cutoff(
+            &member_cutoffs
+                .iter()
+                .map(|c| c.as_ref().map(|i| i.cutoff.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let any_user = member_cutoffs
+            .iter()
+            .flatten()
+            .any(|c| c.origin == CutoffOrigin::User);
+        let cutoff_info = combined.map(|cutoff| ModelCutoffInfo {
+            cutoff,
+            kind: "latest-of-members".into(),
+            source: String::new(),
+            origin: if any_user { CutoffOrigin::User } else { CutoffOrigin::Registry },
+        });
+
+        eprintln!(
+            "\n=== Benchmarking cascade {} over {} problems (public-test escalation) ===",
+            recipe.id(),
+            problems.len(),
+        );
+        match &cutoff_info {
+            Some(c) => eprintln!("Training cutoff (latest of members): {}", c.cutoff),
+            None => eprintln!("Training cutoff: unknown for at least one member → contamination 'unknown'."),
+        }
+
+        let mut receipts = Vec::with_capacity(problems.len());
+        let mut totals = DispatchTotals::default();
+        let mut escalations = 0usize;
+        for (i, problem) in problems.iter().enumerate() {
+            let prompt = if problem.is_functional() {
+                PROMPT_WRAPPER_FUNCTIONAL
+                    .replace("{{problem}}", &problem.prompt)
+                    .replace(
+                        "{{starter_code}}",
+                        problem.starter_code.as_deref().unwrap_or(""),
+                    )
+            } else {
+                PROMPT_WRAPPER.replace("{{problem}}", &problem.prompt)
+            };
+            // ONE war-room id per task: both seat dispatches share it, so ATO
+            // sessions carry the full per-problem transcript.
+            let wr_id = uuid::Uuid::new_v4().to_string();
+            let mut seat_ids: Vec<String> = Vec::new();
+
+            let orch_ctx = RunContext {
+                model: recipe.id(),
+                provider: provider_label.clone(),
+                model_revision: None,
+                model_cutoff: cutoff_info.as_ref().map(|c| c.cutoff.clone()),
+                sampling: harness.sampling.clone(),
+            };
+
+            // 1. Primary answers (identical prompts to a single-model run).
+            let primary_resp = match dispatch_one(
+                &exe,
+                &member_providers[0],
+                &recipe.primary,
+                &prompt,
+                db_path,
+                effective_temperature,
+                args.max_tokens,
+                &wr_id,
+            ) {
+                Ok(rec) => {
+                    totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
+                    totals.tokens_in += rec.tokens_in.unwrap_or(0);
+                    totals.tokens_out += rec.tokens_out.unwrap_or(0);
+                    totals.dispatch_ms += rec.duration_ms.unwrap_or(0);
+                    if rec.status.as_deref() != Some("success") {
+                        totals.dispatch_errors += 1;
+                    }
+                    if let Some(id) = rec.id {
+                        seat_ids.push(id);
+                    }
+                    rec.response.unwrap_or_default()
+                }
+                Err(e) => {
+                    totals.dispatch_errors += 1;
+                    eprintln!("  [{}/{}] primary dispatch error: {e}", i + 1, problems.len());
+                    String::new()
+                }
+            };
+
+            // 2. The verifiable signal: primary's code vs PUBLIC tests only.
+            //    (public_tests == 0 → no signal → None → escalate.)
+            let primary_public_passed = (problem.public_tests > 0).then(|| {
+                grade_problem_subset(
+                    problem,
+                    &primary_resp,
+                    &orch_ctx,
+                    &harness.grader,
+                    sandbox.as_ref(),
+                    Some(problem.public_tests),
+                )
+                .pass
+            });
+            let escalated = should_escalate(primary_public_passed);
+
+            // 3. Escalate when the signal says so; the FINAL answer is graded.
+            let final_resp = if escalated {
+                escalations += 1;
+                match dispatch_one(
+                    &exe,
+                    &member_providers[1],
+                    &recipe.escalation,
+                    &prompt,
+                    db_path,
+                    effective_temperature,
+                    args.max_tokens,
+                    &wr_id,
+                ) {
+                    Ok(rec) => {
+                        totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
+                        totals.tokens_in += rec.tokens_in.unwrap_or(0);
+                        totals.tokens_out += rec.tokens_out.unwrap_or(0);
+                        totals.dispatch_ms += rec.duration_ms.unwrap_or(0);
+                        if rec.status.as_deref() != Some("success") {
+                            totals.dispatch_errors += 1;
+                        }
+                        if let Some(id) = rec.id {
+                            seat_ids.push(id);
+                        }
+                        rec.response.unwrap_or_default()
+                    }
+                    Err(e) => {
+                        totals.dispatch_errors += 1;
+                        eprintln!(
+                            "  [{}/{}] escalation dispatch error: {e}",
+                            i + 1,
+                            problems.len()
+                        );
+                        String::new()
+                    }
+                }
+            } else {
+                primary_resp
+            };
+
+            let mut receipt = grade_problem(
+                problem,
+                &final_resp,
+                &orch_ctx,
+                &harness.grader,
+                sandbox.as_ref(),
+            );
+            receipt.orchestration = Some(OrchTaskInfo {
+                escalated,
+                primary_public_passed,
+                seat_dispatch_ids: seat_ids,
+            });
+            eprintln!(
+                "  [{}/{}] {} → {}{}",
+                i + 1,
+                problems.len(),
+                problem.id,
+                if receipt.pass { "PASS" } else { "fail" },
+                if escalated { "  (escalated)" } else { "  (primary held)" },
+            );
+            receipts.push(receipt);
+        }
+        eprintln!(
+            "cascade escalation rate: {escalations}/{} tasks",
+            problems.len()
+        );
+
+        let dataset = DatasetSnapshot {
+            source: "livecodebench".to_string(),
+            version_tag: args.lcb_version.clone(),
+            revision: args
+                .lcb_revision
+                .clone()
+                .or_else(|| Some(content_sha.clone())),
+            task_ids: problems.iter().map(|p| p.id.clone()).collect(),
+            run_date: run_date.clone(),
+        };
+        let sc = Scorecard {
+            model: recipe.id(),
+            provider: provider_label.clone(),
+            dataset,
+            harness: harness.clone(),
+            env: env.clone(),
+            model_cutoff: cutoff_info.clone(),
             totals: Some(ato_bench::RunTotals {
                 cost_usd: totals.cost_usd,
                 dispatch_ms: totals.dispatch_ms,

@@ -1,0 +1,177 @@
+// Coordination recipes benched as virtual models — Unit C1: the cascade.
+//
+// The thesis extension: Fugu Ultra is a CLOSED learned orchestrator posing as
+// one model. ATO benches TRANSPARENT orchestrations on the same pinned
+// problems, same grader, same receipts as single models — so `ato route`
+// can answer, with evidence, when a coordination beats a soloist and what it
+// costs. This module is PURE policy (parsing, identity, the escalation rule,
+// conservative cutoff combination); execution lives with the CLI's dispatch
+// loop, receipts in `receipt`/`scorecard`.
+//
+// v1 ships ONE recipe — the cascade — because its trigger is VERIFIABLE:
+// the primary's code runs against the problem's PUBLIC tests (the same
+// information a human contestant has) and escalates on any failure. No
+// judge model, no vibes. Vote / draft-review recipes are Unit C2.
+
+use serde::{Deserialize, Serialize};
+
+/// Version of the ORCHESTRATION SEMANTICS (the escalation rule below and the
+/// execution contract in the CLI loop). It is part of every recipe id, so
+/// receipts from different rule versions can never silently merge in the
+/// evidence store. Bump on ANY behavioral change; the pinned-semantics test
+/// enforces awareness.
+pub const ORCHESTRATION_VERSION: &str = "v1";
+
+/// A cascade: try the cheap PRIMARY first; escalate to the (presumably
+/// stronger/pricier) ESCALATION model when the primary's answer fails the
+/// verifiable public-test signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CascadeRecipe {
+    pub primary: String,
+    pub escalation: String,
+}
+
+impl CascadeRecipe {
+    /// Parse `"<primary>-><escalation>"`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (p, e) = spec
+            .split_once("->")
+            .ok_or_else(|| format!("cascade spec '{spec}' is not <primary>-><escalation>"))?;
+        let (p, e) = (p.trim(), e.trim());
+        if p.is_empty() || e.is_empty() {
+            return Err(format!("cascade spec '{spec}' has an empty member"));
+        }
+        if p == e {
+            return Err(format!(
+                "cascade spec '{spec}' uses the same model twice — escalation must differ"
+            ));
+        }
+        Ok(Self {
+            primary: p.to_string(),
+            escalation: e.to_string(),
+        })
+    }
+
+    /// The virtual-model id receipts carry, e.g.
+    /// `orch:cascade:v1:claude-sonnet-4-6->gemini-3-flash-preview`.
+    /// The version inside the id keeps different rule versions from merging
+    /// as "the same model" in the evidence store.
+    pub fn id(&self) -> String {
+        format!(
+            "orch:cascade:{ORCHESTRATION_VERSION}:{}->{}",
+            self.primary, self.escalation
+        )
+    }
+
+    pub fn members(&self) -> [&str; 2] {
+        [&self.primary, &self.escalation]
+    }
+}
+
+/// The escalation rule, pure and versioned (see [`ORCHESTRATION_VERSION`]):
+/// escalate when ANY public test failed — or when there is NO public signal
+/// at all (`public_tests == 0`): no signal means unsure, and the cascade's
+/// promise is "escalate when unsure", never "assume the cheap answer is
+/// fine".
+pub fn should_escalate(primary_public_passed: Option<bool>) -> bool {
+    !matches!(primary_public_passed, Some(true))
+}
+
+/// Conservative cutoff combination for a multi-model recipe: a task is only
+/// contamination-Clean for the orchestration if it post-dates EVERY member's
+/// training data — i.e. the effective cutoff is the LATEST member cutoff.
+/// Any member unknown → None (Unknown), never a guess.
+///
+/// Comparison uses the same conservative end-of-period snapping as the
+/// contamination classifier (a month-granular "2025-01" reaches later than
+/// "2025-01-15"), NOT lexicographic order.
+pub fn combined_cutoff(member_cutoffs: &[Option<&str>]) -> Option<String> {
+    let mut latest: Option<(&str, (i32, u32, u32))> = None;
+    for c in member_cutoffs {
+        let s = (*c)?;
+        let key = crate::receipt::cutoff_end_bound(s)?;
+        match &latest {
+            Some((_, best)) if *best >= key => {}
+            _ => latest = Some((s, key)),
+        }
+    }
+    latest.map(|(s, _)| s.to_string())
+}
+
+/// The per-task orchestration audit trail carried on the receipt: which path
+/// ran, what the public signal said, and the seat dispatch ids so `ato
+/// dispatches show <id>` reconstructs the full transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrchTaskInfo {
+    pub escalated: bool,
+    /// Whether the primary's answer passed ALL public tests. `None` = no
+    /// public signal existed (public_tests == 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_public_passed: Option<bool>,
+    #[serde(default)]
+    pub seat_dispatch_ids: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cascade_spec_parses_and_rejects_malformed() {
+        let r = CascadeRecipe::parse("claude-sonnet-4-6 -> gemini-3-flash-preview").unwrap();
+        assert_eq!(r.primary, "claude-sonnet-4-6");
+        assert_eq!(r.escalation, "gemini-3-flash-preview");
+        assert_eq!(
+            r.id(),
+            "orch:cascade:v1:claude-sonnet-4-6->gemini-3-flash-preview"
+        );
+        assert!(CascadeRecipe::parse("no-arrow").is_err());
+        assert!(CascadeRecipe::parse("a->").is_err());
+        assert!(CascadeRecipe::parse("->b").is_err());
+        assert!(CascadeRecipe::parse("same->same").is_err());
+    }
+
+    #[test]
+    fn escalation_rule_is_conservative() {
+        // Passed all public tests → stay with the primary.
+        assert!(!should_escalate(Some(true)));
+        // Any public failure → escalate.
+        assert!(should_escalate(Some(false)));
+        // No public signal → unsure → escalate (never assume).
+        assert!(should_escalate(None));
+    }
+
+    #[test]
+    fn combined_cutoff_takes_latest_conservatively() {
+        // Latest member dominates.
+        assert_eq!(
+            combined_cutoff(&[Some("2025-01"), Some("2024-09-30")]).as_deref(),
+            Some("2025-01")
+        );
+        // Month granularity reaches LATER than a mid-month date (end-of-period
+        // snapping) — lexicographic would get this wrong.
+        assert_eq!(
+            combined_cutoff(&[Some("2025-01"), Some("2025-01-15")]).as_deref(),
+            Some("2025-01")
+        );
+        // Any unknown member → Unknown overall, never a guess.
+        assert_eq!(combined_cutoff(&[Some("2025-01"), None]), None);
+        assert_eq!(combined_cutoff(&[]), None);
+    }
+
+    #[test]
+    fn version_is_pinned_to_the_semantics() {
+        // Changing the escalation rule or execution contract MUST bump
+        // ORCHESTRATION_VERSION (it namespaces every recipe id in the
+        // evidence store). This pin forces the bump to be conscious.
+        assert_eq!(ORCHESTRATION_VERSION, "v1");
+        let semantics = "escalate unless primary passed ALL public tests; \
+                         no public signal = escalate; primary spend always counted; \
+                         identical single-model prompts for both members";
+        assert_eq!(
+            crate::receipt::stable_hash(&(ORCHESTRATION_VERSION, semantics)),
+            "7918e63e6ac1fa87834f32c1bb042b101d17fb7ea90a668ff9c4937c8b34e68f",
+            "semantics text changed — bump ORCHESTRATION_VERSION and re-pin"
+        );
+    }
+}

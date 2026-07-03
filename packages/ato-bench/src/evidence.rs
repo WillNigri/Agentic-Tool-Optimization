@@ -203,6 +203,7 @@ mod tests {
             grader_ms: 5,
             sandbox: sandbox_report(),
             contamination,
+            orchestration: None,
         }
     }
 

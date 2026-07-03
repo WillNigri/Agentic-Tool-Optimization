@@ -336,11 +336,32 @@ pub fn grade_problem(
     cfg: &GraderConfig,
     sandbox: &dyn Sandbox,
 ) -> TaskReceipt {
+    grade_problem_subset(problem, response, ctx, cfg, sandbox, None)
+}
+
+/// Grade against only the first `num_tests` tests when `Some` — the
+/// orchestration pre-grade path runs a primary answer against the PUBLIC
+/// prefix of the test list (`Problem.public_tests`) to compute the verifiable
+/// escalation signal, reusing the full pipeline (driver assembly, comparison,
+/// InvalidProblem semantics) so the signal can never diverge from real
+/// grading. `None` = all tests (normal grading).
+pub fn grade_problem_subset(
+    problem: &Problem,
+    response: &str,
+    ctx: &RunContext,
+    cfg: &GraderConfig,
+    sandbox: &dyn Sandbox,
+    num_tests: Option<usize>,
+) -> TaskReceipt {
     let start = Instant::now();
     let contamination =
         classify_contamination(problem.release_date.as_deref(), ctx.model_cutoff.as_deref());
     let sandbox_report = sandbox.report();
-    let total = problem.tests.len();
+    let subset: &[crate::problem::TestCase] = match num_tests {
+        Some(n) => &problem.tests[..n.min(problem.tests.len())],
+        None => &problem.tests,
+    };
+    let total = subset.len();
 
     let receipt = |pass: bool,
                    passed: usize,
@@ -361,6 +382,8 @@ pub fn grade_problem(
             grader_ms: start.elapsed().as_millis() as u64,
             sandbox: sandbox_report.clone(),
             contamination: contamination.clone(),
+            // Set by the orchestration execution loop after grading.
+            orchestration: None,
         }
     };
 
@@ -405,7 +428,7 @@ pub fn grade_problem(
     };
 
     let mut passed = 0usize;
-    for test in &problem.tests {
+    for test in subset {
         let stdin_payload = if problem.is_functional() {
             // A functional oracle is BY CONTRACT a JSON-encoded return value.
             // A non-JSON expected is a dataset defect — flag it instead of

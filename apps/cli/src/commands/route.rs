@@ -146,6 +146,21 @@ fn candidate_from(ev: &ModelEvidence, key_available: bool) -> Candidate {
     }
 }
 
+fn all_providers_keyed(providers: &str, keyed: impl Fn(&str) -> bool) -> bool {
+    let mut saw_provider = false;
+    for part in providers.split(',') {
+        let provider = part.trim();
+        if provider.is_empty() {
+            return false;
+        }
+        saw_provider = true;
+        if !keyed(provider) {
+            return false;
+        }
+    }
+    saw_provider
+}
+
 fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     // 1. Gather receipt paths: default store + user extras. Local files only.
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -176,7 +191,10 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     //    (tie: latest run_date). Only hash-identical receipts are comparable.
     let group_score = |g: &EvidenceGroup| -> (usize, String) {
         let models = g.model_evidence();
-        let keyed_count = models.iter().filter(|m| keyed(&m.provider)).count();
+        let keyed_count = models
+            .iter()
+            .filter(|m| all_providers_keyed(&m.provider, &keyed))
+            .count();
         let latest = models
             .iter()
             .map(|m| m.latest_run_date.clone())
@@ -214,7 +232,7 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     let evidence = chosen.model_evidence();
     let mut candidates: Vec<Candidate> = evidence
         .iter()
-        .map(|ev| candidate_from(ev, keyed(&ev.provider)))
+        .map(|ev| candidate_from(ev, all_providers_keyed(&ev.provider, &keyed)))
         .collect();
     let by_point = |a: &Candidate, b: &Candidate| {
         b.point
@@ -519,5 +537,17 @@ mod tests {
         ];
         let (w, _, _) = pick_winner(&eligible);
         assert_eq!(w.model, "fast");
+    }
+
+    #[test]
+    fn all_providers_keyed_handles_single_lists_whitespace_and_empty_parts() {
+        let keyed = |provider: &str| matches!(provider, "anthropic" | "google");
+
+        assert!(all_providers_keyed("anthropic", keyed));
+        assert!(all_providers_keyed("anthropic,google", keyed));
+        assert!(all_providers_keyed(" anthropic, google ", keyed));
+        assert!(!all_providers_keyed("", keyed));
+        assert!(!all_providers_keyed("anthropic,", keyed));
+        assert!(!all_providers_keyed("anthropic,openai", keyed));
     }
 }
