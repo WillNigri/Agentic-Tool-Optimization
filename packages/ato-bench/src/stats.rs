@@ -54,6 +54,44 @@ impl WilsonInterval {
 /// `z` is the standard-normal quantile for the desired confidence (use the
 /// `Z_95` / `Z_90` / `Z_99` constants). `n == 0` yields a degenerate `[0,1]`
 /// interval with `point = 0` rather than a division-by-zero.
+/// Exact two-sided McNemar (sign) test on the DISCORDANT pairs of a paired
+/// comparison: `b` tasks where only model A passed, `c` where only model B
+/// passed. Concordant tasks carry no ranking information and are excluded by
+/// construction.
+///
+/// Under H0 (the models are equally good on this task set) each discordant
+/// task is a fair coin, so the p-value is the exact two-sided binomial tail:
+///   p = 2 * P[X <= min(b,c)],  X ~ Binomial(b+c, 1/2),  capped at 1.0.
+/// No chi-square approximation — bench ns are small (tens of tasks, often
+/// fewer discordants), exactly where the approximation is worst.
+///
+/// Why this exists (route v2, 2026-07-03): at n=49 the fable-vs-sonnet Wilson
+/// CIs overlapped, yet fable won 7/7 discordant tasks — p = 2/2^7 ≈ 0.016.
+/// Unpaired intervals answer "how uncertain is each rate alone"; the paired
+/// test answers "who wins on the SAME tasks", which is the router's actual
+/// question whenever two models share a task set.
+///
+/// b + c == 0 returns 1.0 (no discordant evidence — indistinguishable).
+pub fn mcnemar_exact_p(b: u64, c: u64) -> f64 {
+    let n = b + c;
+    if n == 0 {
+        return 1.0;
+    }
+    let k = b.min(c);
+    // Cumulative binomial tail at p=1/2, computed with iterative C(n,i)
+    // to stay exact in f64 for the small n this harness sees.
+    let mut coef = 1.0_f64; // C(n, 0)
+    let mut tail = 0.0_f64;
+    for i in 0..=k {
+        if i > 0 {
+            coef = coef * (n - i + 1) as f64 / i as f64;
+        }
+        tail += coef;
+    }
+    let p = 2.0 * tail / 2.0_f64.powi(n as i32);
+    p.min(1.0)
+}
+
 pub fn wilson_interval(passes: u64, n: u64, z: f64) -> WilsonInterval {
     if n == 0 {
         return WilsonInterval {
@@ -144,6 +182,22 @@ mod tests {
         let low = wilson_interval(3, 30, Z_95);
         let high = wilson_interval(27, 30, Z_95);
         assert!(!low.overlaps(&high));
+    }
+
+    #[test]
+    fn mcnemar_exact_values() {
+        // 7 discordants, one-sided sweep: p = 2 * C(7,0)/2^7 = 2/128
+        assert!((mcnemar_exact_p(7, 0) - 0.015_625).abs() < 1e-12);
+        // b=5, c=1: p = 2 * (C(6,0)+C(6,1))/2^6 = 14/64
+        assert!((mcnemar_exact_p(5, 1) - 0.218_75).abs() < 1e-12);
+        // symmetric
+        assert_eq!(mcnemar_exact_p(3, 9), mcnemar_exact_p(9, 3));
+        // no discordants: no evidence
+        assert_eq!(mcnemar_exact_p(0, 0), 1.0);
+        // perfectly balanced discordants: p capped at 1.0
+        assert_eq!(mcnemar_exact_p(4, 4), 1.0);
+        // the n=49 battle pair that motivated route v2
+        assert!(mcnemar_exact_p(7, 0) < 0.05);
     }
 
     #[test]

@@ -132,6 +132,97 @@ impl EvidenceGroup {
 
         merged.into_values().collect()
     }
+
+    /// Paired comparison of two models over the tasks BOTH attempted in this
+    /// group (route v2). Pairing is what makes small-n ranking honest: each
+    /// common task contributes one of {both pass, both fail, A-only, B-only},
+    /// and only the discordant cells rank.
+    ///
+    /// Basis mirrors `candidate_from`'s headline rule per model: if a model
+    /// has any contamination-clean task, only its Clean tasks are
+    /// pair-eligible; otherwise all scorable tasks are. A task pairs only
+    /// when eligible for BOTH models.
+    ///
+    /// A task seen more than once for one model with CONFLICTING outcomes
+    /// (repeat runs disagree) is dropped from pairing entirely — a flaky
+    /// measurement can't anchor a paired claim. Duplicates that agree
+    /// collapse to one observation.
+    ///
+    /// Returns None when either model is absent or no tasks pair.
+    pub fn paired_comparison(
+        &self,
+        provider_a: &str,
+        model_a: &str,
+        provider_b: &str,
+        model_b: &str,
+    ) -> Option<PairedComparison> {
+        let outcomes = |provider: &str, model: &str| -> Option<BTreeMap<String, bool>> {
+            let mine: Vec<&crate::receipt::TaskReceipt> = self
+                .scorecards
+                .iter()
+                .filter(|s| s.provider == provider && s.model == model)
+                .flat_map(|s| s.receipts.iter())
+                .filter(|r| r.is_scorable())
+                .collect();
+            if mine.is_empty() {
+                return None;
+            }
+            let has_clean = mine
+                .iter()
+                .any(|r| matches!(r.contamination, crate::receipt::ContaminationFlag::Clean));
+            let mut map: BTreeMap<String, Option<bool>> = BTreeMap::new();
+            for r in mine {
+                if has_clean
+                    && !matches!(r.contamination, crate::receipt::ContaminationFlag::Clean)
+                {
+                    continue;
+                }
+                map.entry(r.task_id.clone())
+                    .and_modify(|prev| {
+                        if *prev != Some(r.pass) {
+                            *prev = None; // conflicting repeat — poison the task
+                        }
+                    })
+                    .or_insert(Some(r.pass));
+            }
+            Some(
+                map.into_iter()
+                    .filter_map(|(k, v)| v.map(|pass| (k, pass)))
+                    .collect(),
+            )
+        };
+        let a = outcomes(provider_a, model_a)?;
+        let b = outcomes(provider_b, model_b)?;
+        let mut common = 0u64;
+        let mut a_only = 0u64;
+        let mut b_only = 0u64;
+        for (task, a_pass) in &a {
+            let Some(b_pass) = b.get(task) else { continue };
+            common += 1;
+            match (a_pass, b_pass) {
+                (true, false) => a_only += 1,
+                (false, true) => b_only += 1,
+                _ => {}
+            }
+        }
+        (common > 0).then(|| PairedComparison {
+            common_tasks: common,
+            a_only_wins: a_only,
+            b_only_wins: b_only,
+            p_value: crate::stats::mcnemar_exact_p(a_only, b_only),
+        })
+    }
+}
+
+/// Result of `EvidenceGroup::paired_comparison` — the discordant cells and
+/// the exact McNemar p. Deliberately provider/model-agnostic: the caller
+/// knows which side is A.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PairedComparison {
+    pub common_tasks: u64,
+    pub a_only_wins: u64,
+    pub b_only_wins: u64,
+    pub p_value: f64,
 }
 
 fn read_json_files(path: &Path) -> Result<Vec<PathBuf>, String> {
@@ -245,6 +336,117 @@ mod tests {
 
     fn write_json(path: &Path, value: &impl serde::Serialize) {
         fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+    }
+
+    fn scorecard_with_receipts(model: &str, receipts: Vec<TaskReceipt>) -> Scorecard {
+        let mut s = scorecard(model, "provider-a", "2026-07-03", "lcb");
+        s.receipts = receipts;
+        s
+    }
+
+    fn group_of(scorecards: Vec<Scorecard>) -> EvidenceGroup {
+        EvidenceGroup {
+            dataset_hash: "d".into(),
+            harness_hash: "h".into(),
+            env_hash: "e".into(),
+            scorecards,
+        }
+    }
+
+    #[test]
+    fn paired_comparison_counts_discordants_on_common_tasks() {
+        let a = scorecard_with_receipts(
+            "model-a",
+            vec![
+                receipt("t1", true, ContaminationFlag::Clean),
+                receipt("t2", true, ContaminationFlag::Clean),
+                receipt("t3", false, ContaminationFlag::Clean),
+                receipt("t4", true, ContaminationFlag::Clean), // b has no t4 — unpaired
+            ],
+        );
+        let b = scorecard_with_receipts(
+            "model-b",
+            vec![
+                receipt("t1", true, ContaminationFlag::Clean),  // concordant pass
+                receipt("t2", false, ContaminationFlag::Clean), // A-only win
+                receipt("t3", false, ContaminationFlag::Clean), // concordant fail
+                receipt("t5", true, ContaminationFlag::Clean),  // a has no t5 — unpaired
+            ],
+        );
+        let g = group_of(vec![a, b]);
+        let p = g
+            .paired_comparison("provider-a", "model-a", "provider-a", "model-b")
+            .unwrap();
+        assert_eq!(p.common_tasks, 3);
+        assert_eq!(p.a_only_wins, 1);
+        assert_eq!(p.b_only_wins, 0);
+        assert!((p.p_value - 1.0).abs() < 1e-12); // 1 discordant: 2*(1/2) = 1.0
+    }
+
+    #[test]
+    fn paired_comparison_respects_per_model_clean_basis() {
+        // model-a has clean tasks -> only Clean tasks pair for it; t9 is
+        // Unknown for a, so it never pairs even though b would accept it.
+        let a = scorecard_with_receipts(
+            "model-a",
+            vec![
+                receipt("t1", true, ContaminationFlag::Clean),
+                receipt("t9", true, ContaminationFlag::Unknown),
+            ],
+        );
+        // model-b has NO clean tasks -> all-scorable basis, everything eligible.
+        let b = scorecard_with_receipts(
+            "model-b",
+            vec![
+                receipt("t1", false, ContaminationFlag::Unknown),
+                receipt("t9", false, ContaminationFlag::Unknown),
+            ],
+        );
+        let g = group_of(vec![a, b]);
+        let p = g
+            .paired_comparison("provider-a", "model-a", "provider-a", "model-b")
+            .unwrap();
+        assert_eq!(p.common_tasks, 1);
+        assert_eq!(p.a_only_wins, 1);
+    }
+
+    #[test]
+    fn paired_comparison_drops_conflicting_repeats() {
+        // t1 appears twice for model-a with conflicting outcomes -> poisoned.
+        let a = scorecard_with_receipts(
+            "model-a",
+            vec![
+                receipt("t1", true, ContaminationFlag::Clean),
+                receipt("t1", false, ContaminationFlag::Clean),
+                receipt("t2", true, ContaminationFlag::Clean),
+            ],
+        );
+        let b = scorecard_with_receipts(
+            "model-b",
+            vec![
+                receipt("t1", false, ContaminationFlag::Clean),
+                receipt("t2", false, ContaminationFlag::Clean),
+            ],
+        );
+        let g = group_of(vec![a, b]);
+        let p = g
+            .paired_comparison("provider-a", "model-a", "provider-a", "model-b")
+            .unwrap();
+        assert_eq!(p.common_tasks, 1); // only t2
+        assert_eq!(p.a_only_wins, 1);
+    }
+
+    #[test]
+    fn paired_comparison_none_for_missing_model_or_no_overlap() {
+        let a = scorecard_with_receipts("model-a", vec![receipt("t1", true, ContaminationFlag::Clean)]);
+        let b = scorecard_with_receipts("model-b", vec![receipt("t2", true, ContaminationFlag::Clean)]);
+        let g = group_of(vec![a, b]);
+        assert!(g
+            .paired_comparison("provider-a", "model-a", "provider-a", "model-x")
+            .is_none());
+        assert!(g
+            .paired_comparison("provider-a", "model-a", "provider-a", "model-b")
+            .is_none());
     }
 
     #[test]
