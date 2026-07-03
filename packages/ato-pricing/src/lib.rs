@@ -66,8 +66,16 @@ pub const MODEL_PRICES: &[(&str, f64, f64)] = &[
     ("claude-haiku-4-5", 1.0, 5.0),
     ("claude-haiku-4-5-20251001", 1.0, 5.0),
     // ---- OpenAI ----
-    ("gpt-5", 1.25, 10.0),
-    ("gpt-5-2025", 1.25, 10.0),
+    // gpt-5 output: EMPIRICAL $20/M, not the documented $10/M. Console
+    // reconciliation 2026-07-03 (Will's org): input billed $0.045 for
+    // ~36k tokens = documented $1.25/M exactly, but output billed $7.158
+    // for 352,276 API-reported tokens = $20.32/M — 2x the price page,
+    // on model id gpt-5-2025-08-07 (service_tier=default, no cache).
+    // The console is what the user pays; registry follows the console.
+    // Revisit if OpenAI's billing or docs change.
+    ("gpt-5", 1.25, 20.0),
+    ("gpt-5-2025", 1.25, 20.0),
+    ("gpt-5-2025-08-07", 1.25, 20.0),
     ("gpt-4.1", 2.0, 8.0),
     ("gpt-4.1-mini", 0.4, 1.6),
     ("gpt-4.1-nano", 0.1, 0.4),
@@ -550,7 +558,7 @@ mod tests {
             ("claude-sonnet-4-6", 3.0, 15.0),
             ("claude-haiku-4-5",  1.0,  5.0),
             // OpenAI — these were the conflict points during merge
-            ("gpt-5",            1.25, 10.0),
+            ("gpt-5",            1.25, 20.0), // empirical console rate, 2x the docs — see MODEL_PRICES comment
             ("gpt-4.1",          2.0,   8.0),  // desktop's value, replaces CLI's (2.5, 10.0)
             ("o3",               2.0,   8.0),  // desktop's value, replaces CLI's (1.10, 4.40)
             ("gpt-4o-mini",      0.15,  0.6),
