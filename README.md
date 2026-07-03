@@ -110,7 +110,7 @@ DECISION:  claude-sonnet-4-6 (anthropic)
              95% CI (accuracy cannot honestly separate them) — chosen by cost, then latency.
 
     claude-fable-5           85.7%  CI [70.6%, 93.7%]  (30/35)  $0.152/task   25s/task
-    gpt-5                    79.6%  CI [66.4%, 88.5%]  (39/49, contamination-clean)  $0.056/task   93s/task
+    gpt-5                    79.6%  CI [66.4%, 88.5%]  (39/49, contamination-clean)  $0.111/task   93s/task
     gemini-3-flash-preview   73.5%  CI [59.7%, 83.8%]  (36/49, contamination-clean)  $0.040/task   50s/task
     claude-sonnet-4-6        69.4%  CI [55.5%, 80.5%]  (34/49)  $0.028/task   19s/task
 
