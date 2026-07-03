@@ -249,20 +249,41 @@ export async function startCheckout(
  *  means no billing profile exists yet (never paid) — callers should be
  *  showing Upgrade instead of Manage in that state, so surface the
  *  message as a notice rather than throwing. */
+const STRIPE_PORTAL_HOST = "billing.stripe.com";
+
+function postPortal(jwt: string): Promise<Response> {
+  return fetch(`${CLOUD_API_URL}/api/billing/portal`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${jwt}`,
+    },
+    // Return to the marketing site — a plain https page that exists —
+    // NOT an ato:// deep link the desktop may not have registered a
+    // listener for (codex P6 R1).
+    body: JSON.stringify({ returnUrl: "https://agentictool.ai/" }),
+  });
+}
+
+/** Same idle-session contract as checkout (codex P6 R1): a settings
+ *  panel sits open long past access-token TTL; on 401 ask the store to
+ *  refresh and retry once with the rotated token. */
+async function postPortalWithRefresh(jwt: string): Promise<Response> {
+  const initial = await postPortal(jwt);
+  if (initial.status !== 401) return initial;
+  await useAuthStore.getState().refreshAccessToken();
+  const next = useAuthStore.getState().accessToken;
+  if (!next || next === jwt) return initial;
+  return postPortal(next);
+}
+
 export async function openBillingPortal(jwt: string): Promise<{ ok: boolean; notice?: string }> {
   if (!jwt) {
     return { ok: false, notice: "Sign in to manage billing." };
   }
   let response: Response;
   try {
-    response = await fetch(`${CLOUD_API_URL}/api/billing/portal`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${jwt}`,
-      },
-      body: JSON.stringify({}),
-    });
+    response = await postPortalWithRefresh(jwt);
   } catch (err) {
     return {
       ok: false,
@@ -283,6 +304,18 @@ export async function openBillingPortal(jwt: string): Promise<{ ok: boolean; not
       ? ((body as { data?: { url?: string } }).data?.url ?? null)
       : null;
   if (response.ok && url) {
+    // Same anti-phishing gate as checkout: the portal host is fixed by
+    // Stripe — anything else means a tampered response, and we refuse
+    // to hand the user's browser to it.
+    let host: string | null = null;
+    try {
+      host = new URL(url).host;
+    } catch {
+      /* malformed — refused below */
+    }
+    if (host !== STRIPE_PORTAL_HOST) {
+      return { ok: false, notice: "Billing returned an unexpected portal URL — refused to open it." };
+    }
     await openExternal(url);
     return { ok: true };
   }
