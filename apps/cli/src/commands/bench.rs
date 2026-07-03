@@ -51,6 +51,11 @@ pub struct BenchArgs {
 pub enum BenchCmd {
     /// Run a benchmark over a pinned dataset across the given models.
     Run(RunArgs),
+    /// Submit a curated-suite receipt's SUMMARY to the hosted leaderboard
+    /// (Pro submit, public read). Summary + hash triple only — per-task
+    /// results never leave this machine. Only receipts stamped with a
+    /// suite are submittable (curated rows keep the board comparable).
+    Submit(SubmitArgs),
     /// List the vendor-stated training-cutoff registry (with sources) used to
     /// classify contamination.
     Cutoffs,
@@ -214,6 +219,7 @@ struct DispatchTotals {
 pub fn run(args: BenchArgs, db_path: &str) -> Result<()> {
     match args.cmd {
         BenchCmd::Run(a) => run_bench(a, db_path),
+        BenchCmd::Submit(a) => submit_receipt(a),
         BenchCmd::Cutoffs => list_cutoffs(),
     }
 }
@@ -1161,6 +1167,63 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+
+#[derive(Args, Debug)]
+pub struct SubmitArgs {
+    /// Receipt JSON produced by `ato bench run --suite ...` (saved in
+    /// ~/.ato/bench/receipts).
+    pub receipt: PathBuf,
+}
+
+/// Extract the leaderboard summary LOCALLY and POST it. The full receipt
+/// stays on disk; what leaves is model/provider, suite id+version, the
+/// hash triple, headline passes/n (+basis), run totals and channel.
+fn submit_receipt(args: SubmitArgs) -> Result<()> {
+    let raw = std::fs::read_to_string(&args.receipt)
+        .with_context(|| format!("read receipt {}", args.receipt.display()))?;
+    let sc: Scorecard = serde_json::from_str(&raw)
+        .with_context(|| format!("parse receipt {}", args.receipt.display()))?;
+    let Some(suite) = sc.suite.clone() else {
+        bail!(
+            "this receipt has no suite stamp — only curated-suite runs are \
+             submittable (`ato bench run --suite ...`). The board stays \
+             comparable because every row names the selection it measured."
+        );
+    };
+    let clean = sc.clean_pass_rate(Z_95);
+    let all = sc.pass_rate(Z_95);
+    let (basis, passes, n) = if clean.n > 0 {
+        ("clean", clean.passes, clean.n)
+    } else {
+        ("all_scorable", all.passes, all.n)
+    };
+    if n == 0 {
+        bail!("receipt has no scorable tasks — nothing to submit.");
+    }
+    // Tasks GRADED (all receipts), not the headline denominator — the
+    // server's full-suite check must not punish the clean basis, whose
+    // denominator is legitimately smaller than the suite.
+    let graded_tasks = sc.receipts.len();
+    let payload = serde_json::json!({
+        "suite": suite.suite,
+        "suite_version": suite.version,
+        "graded_tasks": graded_tasks,
+        "model": sc.model,
+        "provider": sc.provider,
+        "dataset_hash": sc.dataset.hash(),
+        "harness_hash": sc.harness.hash(),
+        "env_hash": sc.env.hash(),
+        "passes": passes,
+        "n": n,
+        "rate_basis": basis,
+        "cost_usd": sc.totals.as_ref().map(|t| t.cost_usd),
+        "dispatch_ms": sc.totals.as_ref().map(|t| t.dispatch_ms),
+        "channel": sc.harness.sampling.channel,
+    });
+    crate::pro_client::post_pro_json("/pro/leaderboard", &payload).map(|resp| {
+        println!("{resp}");
+    })
+}
 
 #[cfg(test)]
 mod tests {
