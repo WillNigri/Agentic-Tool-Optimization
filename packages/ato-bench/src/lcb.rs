@@ -310,6 +310,7 @@ fn record_to_problem(
         // can never disagree with the filter's notion (a metadata func_name
         // on an otherwise-stdin record must not smuggle a functional problem
         // into a stdin-only run and flip its harness hash).
+        answer_key: None,
         func_name: if functional { func_name.clone() } else { None },
         starter_code: functional.then(|| rec.starter_code.clone()),
         public_tests,

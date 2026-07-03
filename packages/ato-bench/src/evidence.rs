@@ -336,6 +336,7 @@ mod tests {
                 system_prompt: None,
                 prompt_wrapper: "{{problem}}".into(),
                 prompt_wrapper_functional: None,
+                prompt_wrapper_mcq: None,
                 functional_driver: None,
                 stop_tokens: vec![],
                 sampling: Sampling::default(),

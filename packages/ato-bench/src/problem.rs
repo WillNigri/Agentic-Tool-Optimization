@@ -78,6 +78,14 @@ pub struct Problem {
     /// pre-existing problem JSON and receipts deserialize unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub func_name: Option<String>,
+    /// Multiple-choice problems (GPQA-style): the correct choice letter
+    /// ("A".."D") under this problem's (deterministically shuffled) choice
+    /// order. `Some` routes grading to the answer-key path — NO code is
+    /// executed; the grader extracts the model's final `ANSWER: <letter>`
+    /// and compares. Plain optional (not an enum) so pre-existing problem
+    /// JSON and receipts deserialize unchanged, same pattern as func_name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_key: Option<String>,
     /// The upstream starter code (class stub with type hints) handed to the
     /// model for functional problems. Faithful passthrough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,6 +249,7 @@ mod tests {
                 expected: "5".into(),
             }],
             release_date: None,
+            answer_key: None,
             func_name: None,
             starter_code: None,
             public_tests: 0,

@@ -339,6 +339,104 @@ pub fn grade_problem(
     grade_problem_subset(problem, response, ctx, cfg, sandbox, None)
 }
 
+/// Prompt wrapper for multiple-choice (GPQA-style) problems. The final-line
+/// convention is what `extract_mcq_letter` keys on — wrapper and extractor
+/// version together; changing either is a new measurement (the wrapper is
+/// recorded in HarnessConfig.prompt_wrapper_mcq, inside the harness hash).
+pub const PROMPT_WRAPPER_MCQ: &str = "{{problem}}\n\nThink as much as you need, then end your reply with exactly one final line in this format:\nANSWER: <letter>";
+
+/// Extract the chosen letter from an MCQ response: the LAST occurrence of
+/// "ANSWER" (case-insensitive) followed by a single A–D letter wins — models
+/// often restate the convention before complying, and the final line is the
+/// commitment. No fallback scan of bare letters: a response that never uses
+/// the instructed format is an Extraction failure, honestly, not a guess.
+pub fn extract_mcq_letter(response: &str) -> Option<char> {
+    // LINE-anchored (codex R2: "...text discussing ANSWER: C..." must not
+    // grade as C): a qualifying line, after stripping markdown decoration
+    // (* _ # > backticks) and surrounding whitespace, is exactly
+    // ANSWER <sep> <letter> with only trailing punctuation allowed. The
+    // LAST qualifying line wins — models often restate the convention
+    // before complying. We deliberately do NOT require it to be the final
+    // line of the reply (trailing politeness would fail the task on
+    // formatting, which measures compliance, not knowledge) — a documented
+    // leniency relative to the wrapper's letter.
+    let mut found = None;
+    for line in response.lines() {
+        let cleaned: String = line
+            .trim_matches(|c: char| {
+                matches!(c, '*' | '_' | '#' | '>' | '`') || c.is_whitespace()
+            })
+            .to_ascii_uppercase();
+        let Some(rest) = cleaned.strip_prefix("ANSWER") else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(|c: char| {
+            matches!(c, ':' | ' ' | '\t' | '*' | '(' )
+        });
+        let mut chars = rest.chars();
+        let Some(letter @ 'A'..='D') = chars.next() else {
+            continue;
+        };
+        // everything after the letter must be closing decoration only
+        let tail: String = chars.collect();
+        if tail
+            .trim_end()
+            .chars()
+            .all(|c| matches!(c, ')' | '.' | '!' | '*' | '_' | '`' | ' ' | '\t'))
+        {
+            found = Some(letter);
+        }
+    }
+    found
+}
+
+/// Grade a multiple-choice problem by answer-key comparison. NO code is
+/// executed — there is nothing to sandbox; the report says so explicitly
+/// instead of claiming isolation of a run that never happened.
+pub fn grade_mcq(problem: &Problem, response: &str, ctx: &RunContext) -> TaskReceipt {
+    let started = std::time::Instant::now();
+    let key = problem.answer_key.as_deref().unwrap_or("");
+    let contamination =
+        classify_contamination(problem.release_date.as_deref(), ctx.model_cutoff.as_deref());
+    let extracted = extract_mcq_letter(response);
+    let (pass, failure_kind) = match extracted {
+        None => (false, Some(FailureKind::Extraction)),
+        Some(letter) => {
+            if key.eq_ignore_ascii_case(&letter.to_string()) {
+                (true, None)
+            } else {
+                (false, Some(FailureKind::WrongAnswer))
+            }
+        }
+    };
+    TaskReceipt {
+        task_id: problem.id.clone(),
+        model: ctx.model.clone(),
+        provider: ctx.provider.clone(),
+        model_revision: ctx.model_revision.clone(),
+        sampling: ctx.sampling.clone(),
+        pass,
+        tests_total: 1,
+        tests_passed: usize::from(pass),
+        failure_kind,
+        stderr_excerpt: None,
+        grader_ms: started.elapsed().as_millis() as u64,
+        sandbox: crate::sandbox::SandboxReport {
+            backend: "none (mcq answer-key — no code executed)".into(),
+            network_isolated: true,
+            filesystem_isolated: true,
+            resource_limited: true,
+            note: Some(
+                "answer-key comparison only; isolation flags are vacuously true because \
+                 nothing ran"
+                    .into(),
+            ),
+        },
+        contamination,
+        orchestration: None,
+    }
+}
+
 /// Grade against only the first `num_tests` tests when `Some` — the
 /// orchestration pre-grade path runs a primary answer against the PUBLIC
 /// prefix of the test list (`Problem.public_tests`) to compute the verifiable
@@ -750,5 +848,74 @@ mod tests {
         // Emoji (4 bytes) at a cap that lands mid-char.
         assert_eq!(safe_trunc("🎯🎯", 3), "");
         assert_eq!(safe_trunc("🎯🎯", 5), "🎯");
+    }
+
+    #[test]
+    fn mcq_extractor_takes_last_answer_line() {
+        assert_eq!(extract_mcq_letter("ANSWER: B"), Some('B'));
+        assert_eq!(extract_mcq_letter("answer:  c"), Some('C'));
+        assert_eq!(extract_mcq_letter("**Answer: D**"), Some('D'));
+        // restated convention then commitment — last one wins
+        assert_eq!(
+            extract_mcq_letter("I'll end with ANSWER: <letter>.\n...\nANSWER: A"),
+            Some('A')
+        );
+        // no format compliance = extraction failure, not a guess
+        assert_eq!(extract_mcq_letter("The answer is clearly the second choice."), None);
+        // codex R2 counterexamples: mid-sentence mentions must not grade
+        assert_eq!(
+            extract_mcq_letter("My reasoning...\nI refuse to comply with ANSWER: C style requests."),
+            None
+        );
+        // trailing text after a line-anchored commitment is tolerated
+        // (documented leniency: formatting noise is not knowledge)
+        assert_eq!(extract_mcq_letter("ANSWER: B\nBut I am not sure."), Some('B'));
+        // full-line decorated forms still parse
+        assert_eq!(extract_mcq_letter("### **ANSWER: (D)**"), Some('D'));
+        // letter must be standalone
+        assert_eq!(extract_mcq_letter("ANSWER: Because"), None);
+        assert_eq!(extract_mcq_letter(""), None);
+    }
+
+    #[test]
+    fn grade_mcq_pass_wrong_and_extraction() {
+        let mut p = crate::problem::Problem {
+            id: "gpqa/rec1".into(),
+            source: "gpqa".into(),
+            language: crate::problem::Language::Python,
+            prompt: "q".into(),
+            tests: vec![],
+            release_date: None,
+            answer_key: Some("B".into()),
+            func_name: None,
+            starter_code: None,
+            public_tests: 0,
+            metadata: Default::default(),
+        };
+        let ctx = RunContext {
+            model: "m".into(),
+            provider: "prov".into(),
+            model_revision: None,
+            model_cutoff: None,
+            sampling: crate::receipt::Sampling::default(),
+        };
+        let r = grade_mcq(&p, "reasoning...\nANSWER: B", &ctx);
+        assert!(r.pass);
+        assert_eq!(r.tests_passed, 1);
+        assert_eq!(r.failure_kind, None);
+        assert!(r.sandbox.backend.contains("no code executed"));
+
+        let r = grade_mcq(&p, "ANSWER: A", &ctx);
+        assert!(!r.pass);
+        assert_eq!(r.failure_kind, Some(FailureKind::WrongAnswer));
+
+        let r = grade_mcq(&p, "it is B", &ctx);
+        assert!(!r.pass);
+        assert_eq!(r.failure_kind, Some(FailureKind::Extraction));
+
+        // case-insensitive key compare
+        p.answer_key = Some("b".into());
+        let r = grade_mcq(&p, "ANSWER: B", &ctx);
+        assert!(r.pass);
     }
 }

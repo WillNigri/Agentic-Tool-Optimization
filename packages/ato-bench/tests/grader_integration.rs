@@ -244,6 +244,7 @@ mod exec {
                 },
             ],
             release_date: None,
+            answer_key: None,
             func_name: Some("concatLists".into()),
             starter_code: Some(
                 "class Solution:\n    def concatLists(self, a: List[int], b: List[int]) -> List[int]:\n        ".into(),
