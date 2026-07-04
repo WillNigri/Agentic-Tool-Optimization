@@ -280,6 +280,7 @@ pub fn dispatch_with_tools(
                     tool_calls: Some(audit),
                     retry_count,
                     attempt_summary_json,
+                    advisor: None,
                 });
             }
         };
@@ -303,6 +304,7 @@ pub fn dispatch_with_tools(
                 tool_calls: Some(audit),
                 retry_count,
                 attempt_summary_json,
+                advisor: None,
             });
         }
         let payload: serde_json::Value =
@@ -404,6 +406,7 @@ pub fn dispatch_with_tools(
                 tool_calls: Some(audit),
                 retry_count,
                 attempt_summary_json,
+                advisor: None,
             });
         }
         // Fix C' — populate retry accounting from all_attempts.
@@ -426,6 +429,7 @@ pub fn dispatch_with_tools(
             tool_calls: Some(audit),
             retry_count,
             attempt_summary_json,
+            advisor: None,
         });
     }
 }

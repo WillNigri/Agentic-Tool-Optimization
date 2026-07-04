@@ -75,6 +75,11 @@ pub struct ApiDispatchOutcome {
     /// v2.15.1 — JSON-serialized AttemptRecord[]; NULL when no retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_summary_json: Option<String>,
+    /// Advisor-tool beta sub-inference. None for every non-advisor
+    /// dispatch. Cost handling MUST add these tokens at the advisor
+    /// model's rates on top of the executor cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<AdvisorUsage>,
 }
 
 /// One row of the tool-call audit log written into execution_logs.
@@ -85,6 +90,21 @@ pub struct ToolCallAudit {
     pub name: String,
     pub args_brief: String, // truncated args, ~120 chars
     pub is_error: bool,
+}
+
+/// Advisor-tool (Anthropic beta 2026-03-01) sub-inference usage.
+/// Some(_) only when the dispatch ran with ATO_DISPATCH_ADVISOR and the
+/// response's usage.iterations[] contained advisor_message entries.
+/// These tokens bill at the ADVISOR model's rates and are ADDITIVE to
+/// the executor's top-level usage (which is executor-only by API
+/// contract) — mirror of the thinking-tokens additive trap.
+#[derive(Debug, Clone, Serialize)]
+pub struct AdvisorUsage {
+    pub model: String,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    /// Number of advisor_message iterations (observability).
+    pub calls: i64,
 }
 
 /// v2.15.0 Slice C: thin shim over the shared `ato-llm-key-resolver`
@@ -478,6 +498,7 @@ pub fn dispatch_with_history(
                 tool_calls: None,
                 retry_count,
                 attempt_summary_json,
+                advisor: None,
             });
         }
     };
@@ -500,6 +521,7 @@ pub fn dispatch_with_history(
             tool_calls: None,
             retry_count,
             attempt_summary_json,
+            advisor: None,
         });
     }
 
@@ -630,6 +652,7 @@ where
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
+            advisor: None,
         });
     }
 
@@ -714,6 +737,7 @@ where
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
+            advisor: None,
         });
     }
     if minimax_status.is_some() {
@@ -736,6 +760,7 @@ where
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
+            advisor: None,
         });
     }
     if full_response.is_empty() {
@@ -752,6 +777,7 @@ where
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
+            advisor: None,
         });
     }
 
@@ -780,6 +806,7 @@ where
         tool_calls: None,
         retry_count: 0,
         attempt_summary_json: None,
+            advisor: None,
     })
 }
 
@@ -809,6 +836,7 @@ pub(crate) fn parse_response(
                 tool_calls: None,
                 retry_count: 0,
                 attempt_summary_json: None,
+                advisor: None,
             });
         }
         // Success: candidates[0].content.parts is an array of {text:"..."}.
@@ -873,6 +901,7 @@ pub(crate) fn parse_response(
                     tool_calls: None,
                     retry_count: 0,
                     attempt_summary_json: None,
+            advisor: None,
                 });
             }
         };
@@ -910,6 +939,7 @@ pub(crate) fn parse_response(
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
+            advisor: None,
         });
     }
 
@@ -935,6 +965,7 @@ pub(crate) fn parse_response(
                 tool_calls: None,
                 retry_count: 0,
                 attempt_summary_json: None,
+            advisor: None,
             });
         }
         // Content is a typed-block array. Concatenate every text
@@ -998,12 +1029,14 @@ pub(crate) fn parse_response(
         // sub-inference. Top-level usage is EXECUTOR-ONLY by API contract;
         // advisor tokens appear as usage.iterations[] entries with
         // type=advisor_message and bill at the ADVISOR model's rates.
-        let advisor_summary: Option<serde_json::Value> = usage["iterations"].as_array().map(|its| {
+        let advisor: Option<AdvisorUsage> = usage["iterations"].as_array().and_then(|its| {
             let mut adv_in = 0i64;
             let mut adv_out = 0i64;
+            let mut calls = 0i64;
             let mut adv_model = String::new();
             for it in its {
                 if it["type"].as_str() == Some("advisor_message") {
+                    calls += 1;
                     adv_in += it["input_tokens"].as_i64().unwrap_or(0);
                     adv_out += it["output_tokens"].as_i64().unwrap_or(0);
                     if let Some(m) = it["model"].as_str() {
@@ -1011,15 +1044,21 @@ pub(crate) fn parse_response(
                     }
                 }
             }
-            serde_json::json!({
-                "advisor_model": adv_model,
-                "advisor_tokens_in": adv_in,
-                "advisor_tokens_out": adv_out,
-                "iterations": usage["iterations"],
-            })
+            // iterations[] may exist without advisor entries (future
+            // multi-iteration shapes) — only report actual advisor use.
+            if calls == 0 {
+                return None;
+            }
+            Some(AdvisorUsage { model: adv_model, tokens_in: adv_in, tokens_out: adv_out, calls })
         });
-        if let (Ok(_), Some(s)) = (std::env::var("ATO_DEBUG_USAGE"), advisor_summary.as_ref()) {
-            eprintln!("[ATO_DEBUG_USAGE advisor] {s}");
+        if std::env::var("ATO_DEBUG_USAGE").is_ok() {
+            if let Some(a) = advisor.as_ref() {
+                eprintln!(
+                    "[ATO_DEBUG_USAGE advisor] {}",
+                    serde_json::to_string(a).unwrap_or_default()
+                );
+                eprintln!("[ATO_DEBUG_USAGE iterations] {}", usage["iterations"]);
+            }
         }
         let cache_creation_tokens = usage["cache_creation_input_tokens"].as_i64();
         let cache_read_tokens = usage["cache_read_input_tokens"].as_i64();
@@ -1048,6 +1087,7 @@ pub(crate) fn parse_response(
             tool_calls: None,
             retry_count: 0,
             attempt_summary_json: None,
+            advisor,
         });
     }
 
@@ -1078,6 +1118,7 @@ pub(crate) fn parse_response(
                 tool_calls: None,
                 retry_count: 0,
                 attempt_summary_json: None,
+            advisor: None,
             });
         }
     }
@@ -1125,6 +1166,7 @@ pub(crate) fn parse_response(
                     tool_calls: None,
                     retry_count: 0,
                     attempt_summary_json: None,
+            advisor: None,
                 });
             }
             return Ok(ApiDispatchOutcome {
@@ -1144,6 +1186,7 @@ pub(crate) fn parse_response(
                 tool_calls: None,
                 retry_count: 0,
                 attempt_summary_json: None,
+            advisor: None,
             });
         }
     };
@@ -1202,6 +1245,7 @@ pub(crate) fn parse_response(
         tool_calls: None,
         retry_count: 0,
         attempt_summary_json: None,
+            advisor: None,
     })
 }
 
@@ -1514,5 +1558,101 @@ mod dispatch_max_tokens_tests {
         let before = body.clone();
         inject_dispatch_max_tokens("google", "gemini", &mut body, None);
         assert_eq!(body, before);
+    }
+}
+
+#[cfg(test)]
+mod advisor_usage_tests {
+    use super::parse_response;
+    use ato_api_providers::ApiProvider;
+
+    const ANTHROPIC: ApiProvider = ApiProvider {
+        slug: "anthropic",
+        base_url: "https://api.anthropic.com",
+        path: "/v1/messages",
+        default_model: "claude-sonnet-4-6",
+        env_var: "ANTHROPIC_API_KEY",
+        flavor: "anthropic",
+    };
+
+    fn anthropic_payload(usage: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "type": "message",
+            "content": [{"type": "text", "text": "hello"}],
+            "stop_reason": "end_turn",
+            "usage": usage,
+        })
+    }
+
+    /// usage.iterations with advisor_message entries → AdvisorUsage
+    /// aggregated across calls; top-level tokens stay executor-only.
+    #[test]
+    fn advisor_iterations_are_captured_and_aggregated() {
+        let payload = anthropic_payload(serde_json::json!({
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "iterations": [
+                {"type": "executor_message", "input_tokens": 100, "output_tokens": 50},
+                {"type": "advisor_message", "model": "claude-fable-5",
+                 "input_tokens": 900, "output_tokens": 300},
+                {"type": "advisor_message", "model": "claude-fable-5",
+                 "input_tokens": 400, "output_tokens": 100},
+            ],
+        }));
+        let o = parse_response(&ANTHROPIC, payload, "claude-haiku-4-5".into(), 10).unwrap();
+        assert_eq!(o.tokens_in, Some(100));
+        assert_eq!(o.tokens_out, Some(50));
+        let a = o.advisor.expect("advisor usage captured");
+        assert_eq!(a.model, "claude-fable-5");
+        assert_eq!(a.tokens_in, 1300);
+        assert_eq!(a.tokens_out, 400);
+        assert_eq!(a.calls, 2);
+    }
+
+    /// iterations[] present but WITHOUT advisor entries must not
+    /// fabricate an AdvisorUsage (future multi-iteration shapes).
+    #[test]
+    fn non_advisor_iterations_yield_none() {
+        let payload = anthropic_payload(serde_json::json!({
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "iterations": [
+                {"type": "executor_message", "input_tokens": 10, "output_tokens": 5},
+            ],
+        }));
+        let o = parse_response(&ANTHROPIC, payload, "claude-haiku-4-5".into(), 10).unwrap();
+        assert!(o.advisor.is_none());
+    }
+
+    /// Plain responses (no iterations key) — the overwhelmingly common
+    /// case — must stay None.
+    #[test]
+    fn plain_usage_yields_none() {
+        let payload = anthropic_payload(serde_json::json!({
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }));
+        let o = parse_response(&ANTHROPIC, payload, "claude-haiku-4-5".into(), 10).unwrap();
+        assert!(o.advisor.is_none());
+    }
+
+    /// Thinking tokens remain ADDITIVE on the executor side even when
+    /// advisor iterations are present (both traps at once).
+    #[test]
+    fn thinking_and_advisor_compose() {
+        let payload = anthropic_payload(serde_json::json!({
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "output_tokens_details": {"thinking_tokens": 25},
+            "iterations": [
+                {"type": "advisor_message", "model": "claude-fable-5",
+                 "input_tokens": 200, "output_tokens": 80},
+            ],
+        }));
+        let o = parse_response(&ANTHROPIC, payload, "claude-haiku-4-5".into(), 10).unwrap();
+        assert_eq!(o.tokens_out, Some(75)); // 50 + 25 thinking
+        let a = o.advisor.unwrap();
+        assert_eq!(a.tokens_in, 200);
+        assert_eq!(a.tokens_out, 80);
     }
 }

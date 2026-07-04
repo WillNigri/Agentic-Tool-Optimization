@@ -393,6 +393,7 @@ fn run_replay_dispatch(
         auth_mode: auth_mode.map(|s| s.to_string()),
         billing: dispatch::billing_label(auth_mode),
         created_at: now,
+        advisor: None,
     })
 }
 
