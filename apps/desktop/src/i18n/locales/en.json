@@ -33,7 +33,10 @@
     "models": "Models",
     "config": "Configuration",
     "cron": "Cron Monitor",
-    "workspace": "Workspace"
+    "workspace": "Workspace",
+    "trialDays": "Trial · {{days}}d left — Upgrade",
+    "upgrade": "Upgrade",
+    "accountSettings": "Account & subscription"
   },
   "subnav": {
     "agentsList": "All Agents",
