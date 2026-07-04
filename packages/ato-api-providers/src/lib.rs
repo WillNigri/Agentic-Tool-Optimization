@@ -97,15 +97,17 @@ pub fn registry() -> &'static [ApiProvider] {
             env_var: "OPENROUTER_API_KEY",
             flavor: "openai",
         },
-        // last verified: UNVERIFIED (needs ZAI_API_KEY on dev machine).
-        // v2.18.x — Z.AI (Zhipu GLM). OpenAI-compatible coding endpoint
-        // per https://docs.z.ai/devpack/tool/others — base URL ends at
-        // /api/coding/paas/v4 and the chat-completions path is appended.
-        // Bearer auth. glm-5.2 is the 1M-context flagship; other GLM
-        // model ids may be passed via --model.
+        // last verified: 2026-07-04 ✓ (glm-4.6 dispatch, usage semantics
+        // confirmed: reasoning_tokens is a BREAKDOWN of completion_tokens,
+        // no additive trap). v2.19 — STANDARD pay-as-you-go endpoint
+        // (/api/paas/v4): the account carries standard API credit, and the
+        // earlier /api/coding/paas/v4 base was the CODING-PLAN surface from
+        // the devpack docs — it happens to accept standard keys, but its
+        // billing/quota semantics belong to the subscription product.
+        // Receipts must ride the product that was actually purchased.
         ApiProvider {
             slug: "zai",
-            base_url: "https://api.z.ai/api/coding/paas/v4",
+            base_url: "https://api.z.ai/api/paas/v4",
             path: "/chat/completions",
             default_model: "glm-5.2",
             env_var: "ZAI_API_KEY",
