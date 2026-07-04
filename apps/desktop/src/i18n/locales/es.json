@@ -28,7 +28,10 @@
     "env": "Ambiente",
     "models": "Modelos",
     "config": "Configuracion",
-    "cron": "Monitor Cron"
+    "cron": "Monitor Cron",
+    "trialDays": "Prueba · {{days}}d restantes — Mejorar",
+    "upgrade": "Mejorar",
+    "accountSettings": "Cuenta y suscripción"
   },
   "subnav": {
     "agentsList": "Todos los Agentes",
