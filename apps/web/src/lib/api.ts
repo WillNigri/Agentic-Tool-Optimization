@@ -49,19 +49,74 @@ interface ApiResponse<T> {
   error?: { code: string; message: string };
 }
 
+// 401 → one refresh attempt → one retry (codex R1 #3: an idle session's
+// billing click failed opaquely instead of recovering). Single-flight:
+// /auth/refresh ROTATES the refresh token server-side, so two concurrent
+// 401s racing separate refreshes would revoke each other — all callers
+// share one in-flight promise.
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function tryRefresh(): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      const auth = getStoredAuth();
+      if (!auth?.refreshToken) return false;
+      try {
+        const res = await fetch(`${API_BASE}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken: auth.refreshToken }),
+        });
+        const body = (await res.json().catch(() => ({}))) as ApiResponse<{
+          tokens: { accessToken: string; refreshToken: string };
+        }>;
+        if (!res.ok || !body.success || !body.data) return false;
+        // Persist BOTH tokens — the old refresh token is revoked the
+        // moment rotation succeeds; dropping the new one strands the
+        // session at access-token expiry.
+        localStorage.setItem(
+          "ato-auth",
+          JSON.stringify({
+            state: {
+              accessToken: body.data.tokens.accessToken,
+              refreshToken: body.data.tokens.refreshToken,
+              user: auth.user,
+            },
+          }),
+        );
+        return true;
+      } catch {
+        return false;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+  return refreshInFlight;
+}
+
 export async function apiRequest<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const auth = getStoredAuth();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(init?.headers as Record<string, string> | undefined),
+  const doFetch = async () => {
+    const auth = getStoredAuth();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(init?.headers as Record<string, string> | undefined),
+    };
+    if (auth?.accessToken) {
+      headers.Authorization = `Bearer ${auth.accessToken}`;
+    }
+    return fetch(`${API_BASE}${path}`, { ...init, headers });
   };
-  if (auth?.accessToken) {
-    headers.Authorization = `Bearer ${auth.accessToken}`;
+
+  let res = await doFetch();
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    if (await tryRefresh()) {
+      res = await doFetch();
+    }
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   const body = (await res.json().catch(() => ({}))) as ApiResponse<T>;
   if (!res.ok || !body.success) {
     const code = body.error?.code ?? `HTTP_${res.status}`;
@@ -292,6 +347,27 @@ export async function signOut(): Promise<void> {
 // agentictool.ai/billing/success page, same as the desktop flow.
 // ──────────────────────────────────────────────────────────────────
 
+// Same security boundary as apps/desktop/src/lib/billing.ts: we are
+// about to hand the whole browser to this URL, so accept ONLY the real
+// Stripe hosts (full https + exact host — a compromised or buggy API
+// response must not become an open redirect). Codex R1 #1.
+function assertStripeUrl(raw: string, expectedHost: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ApiError("BAD_BILLING_URL", `Billing returned an invalid URL`, 502);
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== expectedHost) {
+    throw new ApiError(
+      "BAD_BILLING_URL",
+      `Billing returned an unexpected redirect (${parsed.hostname}) — refusing to navigate`,
+      502,
+    );
+  }
+  return raw;
+}
+
 export async function startCheckout(
   tier: "pro" | "team" = "pro",
 ): Promise<string> {
@@ -306,7 +382,7 @@ export async function startCheckout(
       }),
     },
   );
-  return data.url;
+  return assertStripeUrl(data.url, "checkout.stripe.com");
 }
 
 export async function openBillingPortal(): Promise<string> {
@@ -314,7 +390,7 @@ export async function openBillingPortal(): Promise<string> {
     method: "POST",
     body: JSON.stringify({ returnUrl: `${window.location.origin}/` }),
   });
-  return data.url;
+  return assertStripeUrl(data.url, "billing.stripe.com");
 }
 
 /// v2.16 Wave 3 — paginated shares list.

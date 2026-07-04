@@ -167,8 +167,16 @@ export default function WebDashboard() {
 
   // Real tier for the sidebar badge — the crown was hardcoded green for
   // everyone (same mock leftover the desktop had). Shares the ["me"]
-  // cache with UserSettingsPage.
-  const meQ = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isAuthenticated });
+  // cache with UserSettingsPage. refetchOnWindowFocus 'always' (codex
+  // R1 #2): returning from a Stripe checkout/portal tab must re-read
+  // the tier even inside the global 30s staleTime, or the badge shows
+  // "Free · Upgrade" to someone who just paid.
+  const meQ = useQuery({
+    queryKey: ['me'],
+    queryFn: getMe,
+    enabled: isAuthenticated,
+    refetchOnWindowFocus: 'always',
+  });
   const tier = meQ.data?.subscription_tier;
 
   // Show onboarding for new users who haven't completed it
