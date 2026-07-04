@@ -641,6 +641,11 @@ pub struct DispatchResult {
     /// Human one-liner derived from auth_mode for at-a-glance visibility.
     pub billing: String,
     pub created_at: String,
+    /// Advisor-tool beta: sub-inference usage billed at the advisor
+    /// model's rates, already INCLUDED in cost_usd_estimated. Absent
+    /// for non-advisor dispatches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<crate::api_dispatch::AdvisorUsage>,
 }
 
 /// Map an auth_mode to a short, unmistakable billing label.
@@ -1805,6 +1810,7 @@ pub fn run(
         auth_mode: auth_mode.map(|s| s.to_string()),
         billing: billing_label(auth_mode),
         created_at: now,
+        advisor: None,
     };
 
     if opts.human {
@@ -2374,6 +2380,7 @@ fn run_api(
         cache_creation_tokens_val,
         cache_read_tokens_val,
         reasoning_tokens_val,
+        advisor_val,
         tool_calls_count,
         tool_calls_summary,
         // v2.15.1 — retry accounting columns (codex-found gap).
@@ -2419,6 +2426,7 @@ fn run_api(
                 o.cache_creation_tokens,
                 o.cache_read_tokens,
                 o.reasoning_tokens,
+                o.advisor,
                 tc_count,
                 tc_summary,
                 o.retry_count,
@@ -2452,6 +2460,7 @@ fn run_api(
                 None::<i64>,
                 None::<i64>,
                 None::<i64>,
+                None::<crate::api_dispatch::AdvisorUsage>,
                 None,
                 None,
                 0_i64,
@@ -2509,6 +2518,31 @@ fn run_api(
             cost
         }
     });
+    // Advisor-tool beta: the advisor sub-inference bills at the ADVISOR
+    // model's rates and is ADDITIVE to the executor cost (top-level usage
+    // is executor-only — same class of trap as Anthropic thinking tokens).
+    // If the advisor model has no pricing row, the TOTAL cost is recorded
+    // as unknown rather than silently under-billing.
+    let advisor_summary_val: Option<String> =
+        advisor_val.as_ref().and_then(|a| serde_json::to_string(a).ok());
+    let cost_usd: Option<f64> = match advisor_val.as_ref() {
+        None => cost_usd,
+        Some(a) => {
+            let adv_cost = ato_pricing::cost_from_tokens(&a.model, a.tokens_in, a.tokens_out);
+            match (cost_usd, adv_cost) {
+                (Some(exec_c), Some(adv_c)) => Some(exec_c + adv_c),
+                _ => {
+                    if opts.human {
+                        crate::output::emit_human(&format!(
+                            "[cost] advisor model '{}' or executor has no pricing entry — total cost recorded as unknown (advisor tokens {}in/{}out would be dropped by a partial estimate)",
+                            a.model, a.tokens_in, a.tokens_out
+                        ));
+                    }
+                    None
+                }
+            }
+        }
+    };
     let auth_mode = "api_key";
 
     let id = uuid::Uuid::new_v4().to_string();
@@ -2518,7 +2552,7 @@ fn run_api(
     let session_id_for_log: Option<&str> = session.as_ref().map(|s| s.id.as_str());
     let machine_id_val = db::machine_id(&conn);
     conn.execute(
-        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, session_id, tool_calls_count, tool_calls_summary, model, auth_mode, agent_slug, retry_count, attempt_summary, fallback_of, cache_creation_tokens, cache_read_tokens, reasoning_tokens, initiator_kind, client_surface, initiator_id, member_id, machine_id, billing_surface) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+        "INSERT INTO execution_logs (id, runtime, prompt, response, tokens_in, tokens_out, duration_ms, status, error_message, skill_name, cloud_trace_id, created_at, cost_usd_estimated, session_id, tool_calls_count, tool_calls_summary, model, auth_mode, agent_slug, retry_count, attempt_summary, fallback_of, cache_creation_tokens, cache_read_tokens, reasoning_tokens, initiator_kind, client_surface, initiator_id, member_id, machine_id, billing_surface, advisor_summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
         rusqlite::params![
             id,
             provider.slug,
@@ -2549,6 +2583,7 @@ fn run_api(
             attribution.member,
             machine_id_val,
             crate::byok::billing_surface_for(&provider.slug, Some(auth_mode)),
+            advisor_summary_val,
         ],
     )
     .context("Failed to write execution_logs row")?;
@@ -2832,6 +2867,7 @@ fn run_api(
         auth_mode: Some(auth_mode.to_string()),
         billing: billing_label(Some(auth_mode)),
         created_at: now,
+        advisor: advisor_val,
     };
 
     if stream_jsonl {
@@ -3043,6 +3079,7 @@ fn run_remote(
         auth_mode: auth_mode.map(|s| s.to_string()),
         billing: billing_label(auth_mode),
         created_at: now,
+        advisor: None,
     };
 
     if opts.human {

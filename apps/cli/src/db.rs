@@ -225,6 +225,17 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
         [],
     );
 
+    // Advisor-tool beta (2026-07-04) — compact JSON summary of the
+    // advisor sub-inference ({model, tokens_in, tokens_out, calls}).
+    // Advisor tokens bill at the ADVISOR model's rates and are already
+    // folded into cost_usd_estimated at insert time; the summary is the
+    // receipt. Cost backfills must SKIP advisor rows — an executor-only
+    // recompute would silently under-bill (same trap as cache classes).
+    let _ = conn.execute(
+        "ALTER TABLE execution_logs ADD COLUMN advisor_summary TEXT",
+        [],
+    );
+
     // Attribution PR-A (2026-06-13) — initiator provenance columns
     // (initiator_kind / client_surface / initiator_id) on every
     // conversation/run-bearing table. CLI-only guard mirroring the
@@ -313,7 +324,8 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
                     AND model IS NOT NULL
                     AND model != ''
                     AND cache_creation_tokens IS NULL
-                    AND cache_read_tokens IS NULL",
+                    AND cache_read_tokens IS NULL
+                    AND advisor_summary IS NULL",
             )
             .map(|mut stmt| {
                 stmt.query_map([], |r| {
@@ -374,7 +386,8 @@ pub fn open_readwrite(path: &Path) -> Result<Connection> {
                     AND tokens_in IS NOT NULL
                     AND tokens_out IS NOT NULL
                     AND model IS NOT NULL
-                    AND model != ''",
+                    AND model != ''
+                    AND advisor_summary IS NULL",
             )
             .map(|mut stmt| {
                 stmt.query_map([], |r| {

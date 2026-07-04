@@ -19,7 +19,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use ato_bench::{
     all_cutoffs, combined_cutoff, cutoff_for_model, grade_problem, grade_problem_subset,
-    import_lcb_jsonl, is_parseable_cutoff, select_sandbox, should_escalate, CascadeRecipe,
+    import_lcb_jsonl, is_parseable_cutoff, select_sandbox, should_escalate, AdvisorRecipe,
+    CascadeRecipe,
     CutoffOrigin, DatasetSnapshot, ExecEnv, ExecLimits, GraderConfig, HarnessConfig,
     LcbImportOptions, ModelCutoffInfo, OrchTaskInfo, RunContext, Sampling, SandboxOptions,
     Scorecard, Z_95,
@@ -181,6 +182,22 @@ pub struct RunArgs {
     /// Repeatable; runs alongside --models in the same evidence group.
     #[arg(long = "cascade", value_name = "PRIMARY->ESCALATION")]
     cascades: Vec<String>,
+
+    /// Bench an ADVISOR orchestration as a virtual model: "<executor>+<advisor>"
+    /// (Anthropic advisor-tool beta). The executor consults the advisor
+    /// mid-generation in ONE dispatch; advisor tokens bill at the ADVISOR
+    /// model's rates and are already folded into the receipt's cost by the
+    /// dispatch-side advisor accounting. Anthropic models only. Repeatable;
+    /// runs in the same evidence group as --models and --cascade.
+    #[arg(long = "advisor", value_name = "EXECUTOR+ADVISOR")]
+    advisors: Vec<String>,
+}
+
+/// Advisor block inside the dispatch receipt (advisor-tool beta runs).
+#[derive(Debug, Deserialize)]
+struct AdvisorReceiptInfo {
+    #[serde(default)]
+    calls: i64,
 }
 
 /// The JSON receipt `ato dispatch` prints to stdout.
@@ -194,6 +211,10 @@ struct DispatchReceipt {
     model: Option<String>,
     #[serde(default)]
     cost_usd_estimated: Option<f64>,
+    /// Advisor-tool dispatches: {model, tokens_in, tokens_out, calls}.
+    /// cost_usd_estimated above ALREADY includes the advisor share.
+    #[serde(default)]
+    advisor: Option<AdvisorReceiptInfo>,
     #[serde(default)]
     tokens_in: Option<i64>,
     #[serde(default)]
@@ -432,17 +453,46 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         .iter()
         .flat_map(|r| r.members().map(String::from))
         .collect();
-    if models.is_empty() && recipes.is_empty() {
-        bail!("no models given (--models) and no --cascade recipes");
+    let advisor_recipes: Vec<AdvisorRecipe> = args
+        .advisors
+        .iter()
+        .map(|s| AdvisorRecipe::parse(s).map_err(|e| anyhow!(e)))
+        .collect::<Result<_>>()?;
+    // The advisor tool is an Anthropic Messages-API beta — a member from any
+    // other provider would dispatch fine but silently run WITHOUT an advisor
+    // (the beta header/tool only attach on the anthropic flavor), producing a
+    // receipt labeled orch:advisor that was really a plain single-model run.
+    for r in &advisor_recipes {
+        for m in r.members() {
+            match ato_pricing::provider_for_model(m) {
+                Some("anthropic") => {}
+                Some(p) => bail!(
+                    "--advisor member '{m}' is on provider '{p}' — the advisor tool is                      an Anthropic beta; both executor and advisor must be anthropic models"
+                ),
+                None => bail!(
+                    "unknown provider for --advisor member '{m}' — is it in the pricing registry?"
+                ),
+            }
+        }
+    }
+    let advisor_members: Vec<String> = advisor_recipes
+        .iter()
+        .flat_map(|r| r.members().map(String::from))
+        .collect();
+    if models.is_empty() && recipes.is_empty() && advisor_recipes.is_empty() {
+        bail!("no models given (--models) and no --cascade/--advisor recipes");
     }
     // Every override must name a model in this run. A typo'd key would
     // otherwise be silently ignored while the registry (or nothing) decides
     // contamination — the operator would believe their stricter cutoff was in
     // force when it wasn't.
     for key in cutoff_overrides.keys() {
-        if !models.iter().any(|m| m == key) && !cascade_members.iter().any(|m| m == key) {
+        if !models.iter().any(|m| m == key)
+            && !cascade_members.iter().any(|m| m == key)
+            && !advisor_members.iter().any(|m| m == key)
+        {
             bail!(
-                "--model-cutoff given for '{key}', which is not in --models ({}) or any --cascade member",
+                "--model-cutoff given for '{key}', which is not in --models ({}) or any --cascade/--advisor member",
                 models.join(",")
             );
         }
@@ -453,6 +503,11 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     } else {
         Some(args.temperature)
     };
+    if args.via_subscription_cli && !advisor_recipes.is_empty() {
+        bail!(
+            "--via-subscription-cli does not support --advisor: the advisor tool is a              Messages-API beta (anthropic-beta header) that the CLI channel can't carry.              Run advisor recipes on direct API dispatch."
+        );
+    }
     if args.via_subscription_cli && !recipes.is_empty() {
         bail!(
             "--via-subscription-cli does not support --cascade yet: escalation receipts \
@@ -577,6 +632,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 effective_temperature,
                 args.max_tokens,
                 &wr_id,
+                None,
             ) {
                 Ok(rec) => {
                     totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -755,6 +811,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 effective_temperature,
                 args.max_tokens,
                 &wr_id,
+                None,
             ) {
                 Ok(rec) => {
                     totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -813,6 +870,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                     effective_temperature,
                     args.max_tokens,
                     &wr_id,
+                    None,
                 ) {
                     Ok(rec) => {
                         totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -852,6 +910,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 escalated,
                 primary_public_passed,
                 seat_dispatch_ids: seat_ids,
+                advisor_calls: None,
             });
             eprintln!(
                 "  [{}/{}] {} → {}{}",
@@ -872,6 +931,185 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             source: match args.format.as_str() {
                 // Receipt honesty (codex R2 on #182): the snapshot names the
                 // corpus that actually ran, not the default import path.
+                "gpqa" => "gpqa".to_string(),
+                _ => "livecodebench".to_string(),
+            },
+            version_tag: args.lcb_version.clone(),
+            revision: args
+                .lcb_revision
+                .clone()
+                .or_else(|| Some(content_sha.clone())),
+            task_ids: problems.iter().map(|p| p.id.clone()).collect(),
+            run_date: run_date.clone(),
+        };
+        let sc = Scorecard {
+            model: recipe.id(),
+            provider: provider_label.clone(),
+            dataset,
+            harness: harness.clone(),
+            env: env.clone(),
+            model_cutoff: cutoff_info.clone(),
+            suite: suite_manifest.as_ref().map(|m| ato_bench::SuiteInfo {
+                suite: m.suite.clone(),
+                version: m.version.clone(),
+            }),
+            totals: Some(ato_bench::RunTotals {
+                cost_usd: totals.cost_usd,
+                dispatch_ms: totals.dispatch_ms,
+                tokens_in: totals.tokens_in,
+                tokens_out: totals.tokens_out,
+                dispatch_errors: totals.dispatch_errors,
+            }),
+            receipts,
+        };
+        print_scorecard(&sc, &totals);
+        if !args.no_save {
+            match save_receipt(&sc) {
+                Ok(path) => eprintln!("Receipt saved to {} (evidence for `ato route`)", path.display()),
+                Err(e) => eprintln!("warning: could not save receipt to the local store: {e}"),
+            }
+        }
+        scorecards.push(sc);
+    }
+
+    // ---- advisor orchestrations: ONE dispatch per task; the API runs the
+    // advisor sub-inference. Same evidence group as singles + cascades. ----
+    for recipe in &advisor_recipes {
+        // Both members validated anthropic above.
+        let provider_label = "anthropic,anthropic".to_string();
+        let member_cutoffs: Vec<Option<ModelCutoffInfo>> = recipe
+            .members()
+            .iter()
+            .map(|m| resolve_cutoff(m, &cutoff_overrides))
+            .collect();
+        let combined = combined_cutoff(
+            &member_cutoffs
+                .iter()
+                .map(|c| c.as_ref().map(|i| i.cutoff.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let derivation: Vec<String> = recipe
+            .members()
+            .iter()
+            .zip(member_cutoffs.iter())
+            .map(|(m, c)| match c {
+                Some(i) => format!("{m}={} ({:?})", i.cutoff, i.origin),
+                None => format!("{m}=unknown"),
+            })
+            .collect();
+        let cutoff_info = combined.map(|cutoff| ModelCutoffInfo {
+            cutoff,
+            kind: "latest-of-members".into(),
+            source: format!("derived from: {}", derivation.join(", ")),
+            origin: CutoffOrigin::Derived,
+        });
+
+        eprintln!(
+            "\n=== Benchmarking advisor {} over {} problems (advisor-tool beta) ===",
+            recipe.id(),
+            problems.len(),
+        );
+        match &cutoff_info {
+            Some(c) => eprintln!("Training cutoff (latest of members): {}", c.cutoff),
+            None => eprintln!("Training cutoff: unknown for at least one member → contamination 'unknown'."),
+        }
+
+        let mut receipts = Vec::with_capacity(problems.len());
+        let mut totals = DispatchTotals::default();
+        let mut consultations = 0usize;
+        for (i, problem) in problems.iter().enumerate() {
+            let prompt = if problem.is_functional() {
+                PROMPT_WRAPPER_FUNCTIONAL
+                    .replace("{{problem}}", &problem.prompt)
+                    .replace(
+                        "{{starter_code}}",
+                        problem.starter_code.as_deref().unwrap_or(""),
+                    )
+            } else {
+                PROMPT_WRAPPER.replace("{{problem}}", &problem.prompt)
+            };
+            let wr_id = uuid::Uuid::new_v4().to_string();
+            let orch_ctx = RunContext {
+                model: recipe.id(),
+                provider: provider_label.clone(),
+                model_revision: None,
+                model_cutoff: cutoff_info.as_ref().map(|c| c.cutoff.clone()),
+                sampling: harness.sampling.clone(),
+            };
+
+            let mut seat_ids: Vec<String> = Vec::new();
+            let mut advisor_calls: Option<i64> = None;
+            let response = match dispatch_one(
+                &exe,
+                "anthropic",
+                &recipe.executor,
+                &prompt,
+                db_path,
+                effective_temperature,
+                args.max_tokens,
+                &wr_id,
+                Some(&recipe.advisor),
+            ) {
+                Ok(rec) => {
+                    totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
+                    totals.tokens_in += rec.tokens_in.unwrap_or(0);
+                    totals.tokens_out += rec.tokens_out.unwrap_or(0);
+                    totals.dispatch_ms += rec.duration_ms.unwrap_or(0);
+                    if rec.status.as_deref() != Some("success") {
+                        totals.dispatch_errors += 1;
+                    }
+                    if let Some(id) = rec.id {
+                        seat_ids.push(id);
+                    }
+                    advisor_calls = Some(rec.advisor.as_ref().map(|a| a.calls).unwrap_or(0));
+                    if advisor_calls.unwrap_or(0) > 0 {
+                        consultations += 1;
+                    }
+                    rec.response.unwrap_or_default()
+                }
+                Err(e) => {
+                    totals.dispatch_errors += 1;
+                    eprintln!("  [{}/{}] advisor dispatch error: {e}", i + 1, problems.len());
+                    String::new()
+                }
+            };
+
+            let mut receipt = grade_problem(
+                problem,
+                &response,
+                &orch_ctx,
+                &harness.grader,
+                sandbox.as_ref(),
+            );
+            receipt.orchestration = Some(OrchTaskInfo {
+                // No escalation concept for advisor recipes; the audit
+                // meaning lives in advisor_calls.
+                escalated: false,
+                primary_public_passed: None,
+                seat_dispatch_ids: seat_ids,
+                advisor_calls,
+            });
+            eprintln!(
+                "  [{}/{}] {} → {}{}",
+                i + 1,
+                problems.len(),
+                problem.id,
+                if receipt.pass { "PASS" } else { "fail" },
+                match advisor_calls {
+                    Some(n) if n > 0 => format!("  (advisor consulted ×{n})"),
+                    Some(_) => "  (no consultation)".to_string(),
+                    None => String::new(),
+                },
+            );
+            receipts.push(receipt);
+        }
+        eprintln!(
+            "advisor consultation rate: {consultations}/{} tasks",
+            problems.len()
+        );
+
+        let dataset = DatasetSnapshot {
+            source: match args.format.as_str() {
                 "gpqa" => "gpqa".to_string(),
                 _ => "livecodebench".to_string(),
             },
@@ -957,6 +1195,7 @@ fn dispatch_one(
     temperature: Option<f64>,
     max_tokens: u64,
     wr_id: &str,
+    advisor: Option<&str>,
 ) -> Result<DispatchReceipt> {
     let mut cmd = Command::new(exe);
     cmd.arg("dispatch")
@@ -969,6 +1208,17 @@ fn dispatch_one(
         .arg("--db")
         .arg(db_path)
         .env("ATO_DISPATCH_MAX_TOKENS", format!("{max_tokens}"));
+    match advisor {
+        Some(adv) => {
+            cmd.env("ATO_DISPATCH_ADVISOR", adv);
+        }
+        None => {
+            // Evidence integrity: a globally exported ATO_DISPATCH_ADVISOR
+            // would silently turn every single-model/cascade leg into an
+            // advisor run and merge its receipts with plain evidence.
+            cmd.env_remove("ATO_DISPATCH_ADVISOR");
+        }
+    }
     if let Some(t) = temperature {
         cmd.env("ATO_DISPATCH_TEMPERATURE", format!("{t}"));
     }
