@@ -13,7 +13,7 @@
 import { useEffect, useState } from "react";
 import { X, Sparkles, ExternalLink } from "lucide-react";
 
-const APP_VERSION = "2.18.0";
+const APP_VERSION = "2.19.0";
 const STORAGE_KEY = "ato-last-seen-version";
 
 interface FeatureBullet {
@@ -24,34 +24,29 @@ interface FeatureBullet {
 
 const FEATURES: FeatureBullet[] = [
   {
-    icon: "🌐",
-    title: "Team Workspaces on the web",
-    body: "Sign in at agentictool.ai and browse every shared session, war-room, chat, loop, and mission with the same fidelity as the desktop. Mobile-responsive.",
+    icon: "📊",
+    title: "The open-box model router",
+    body: "ato bench runs LiveCodeBench-style suites against YOUR keys with execution-verified grading, contamination-clean headlines, and hash-pinned receipts. ato route explain picks a model from your local evidence — paired statistics, Holm-corrected, every warning printed.",
   },
   {
-    icon: "🔗",
-    title: "Browser ⇄ Desktop tether",
-    body: "Pair your browser to a running desktop with X25519 + AEAD. Fingerprint-verified handshake. The cloud never sees plaintext.",
+    icon: "🧪",
+    title: "Curated suites + GPQA",
+    body: "A free 15-task curated sample ships in the repo; Pro pulls the full battle-tested 49. New multiple-choice grading path benches GPQA with answer-key comparison — no code execution.",
   },
   {
-    icon: "👥",
-    title: "Team management from the web",
-    body: 'Create teams, invite by email, change roles, delete (with name-typing confirm). New "Account" panel for profile + plan.',
+    icon: "💳",
+    title: "Account & subscription card",
+    body: "Settings → Cloud now shows your plan, trial state, and the Upgrade / Manage-billing buttons — checkout and the Stripe customer portal, one click each.",
   },
   {
-    icon: "🧹",
-    title: "ato war-rooms sweep",
-    body: "Auto-closes idle war-rooms with a coordinator summary. Wire to cron and one-shot R1 fan-outs self-close — no more invisible war-rooms in the Sessions feed.",
+    icon: "🎯",
+    title: "Insights that tell the truth",
+    body: "Burn rate, daily spend, and the API/subscription split now read your real dispatch ledger — and billing-true token capture means costs reconcile with your provider consoles (thinking tokens included).",
   },
   {
-    icon: "📝",
-    title: "ato subagent log",
-    body: "Claude Code's Agent (Task) tool dispatches now show up in execution_logs with canonical auth_mode + billing_surface vocab + git commit SHA per receipt.",
-  },
-  {
-    icon: "🎨",
-    title: "Sign-in + Onboarding redesign",
-    body: "Minimal centered sign-in card. New 3-step setup guide that explains the .env / SDK / wrap-client flow for non-technical users.",
+    icon: "🚀",
+    title: "Pro: route apply/watch + regression gates",
+    body: "The ato-pro binary dispatches the routed winner (with a hard statistical safety block), watches for verdict changes, and gates CI on paired regression tests. ato pro install.",
   },
 ];
 
