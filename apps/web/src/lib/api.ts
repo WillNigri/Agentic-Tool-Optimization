@@ -282,6 +282,41 @@ export async function signOut(): Promise<void> {
   await apiRequest<void>("/auth/logout", { method: "POST" });
 }
 
+// ──────────────────────────────────────────────────────────────────
+// Billing — checkout + Stripe customer portal.
+//
+// Redirect targets must pass the billing service's exact-match
+// allow-list (agentictool.ai, app.agentictool.ai, localhost, …), so
+// cancel/return use window.location.origin — correct on the deployed
+// dashboard AND on localhost dev. Success lands on the branded
+// agentictool.ai/billing/success page, same as the desktop flow.
+// ──────────────────────────────────────────────────────────────────
+
+export async function startCheckout(
+  tier: "pro" | "team" = "pro",
+): Promise<string> {
+  const data = await apiRequest<{ sessionId: string; url: string }>(
+    "/billing/checkout",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        tier,
+        successUrl: "https://agentictool.ai/billing/success",
+        cancelUrl: `${window.location.origin}/`,
+      }),
+    },
+  );
+  return data.url;
+}
+
+export async function openBillingPortal(): Promise<string> {
+  const data = await apiRequest<{ url: string }>("/billing/portal", {
+    method: "POST",
+    body: JSON.stringify({ returnUrl: `${window.location.origin}/` }),
+  });
+  return data.url;
+}
+
 /// v2.16 Wave 3 — paginated shares list.
 ///
 /// The cloud route currently returns ALL shares for a team in one

@@ -1,6 +1,16 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { User, Mail, Calendar, LogOut, Shield, ExternalLink } from "lucide-react";
-import { getMe, signOut } from "./lib/api";
+import {
+  User,
+  Mail,
+  Calendar,
+  LogOut,
+  Shield,
+  ExternalLink,
+  CreditCard,
+  Crown,
+} from "lucide-react";
+import { getMe, signOut, startCheckout, openBillingPortal, ApiError } from "./lib/api";
 
 interface UserSettingsPageProps {
   onSignedOut: () => void;
@@ -90,6 +100,13 @@ export default function UserSettingsPage({ onSignedOut }: UserSettingsPageProps)
         </p>
       </section>
 
+      {/* Plan & billing — the ONLY web surface where a user can start
+          or manage a paid subscription (Will QA 2026-07-04: "on the
+          dash i dont see anywhere to click or manage subscriptions").
+          Free → Stripe Checkout; paid → Stripe customer portal
+          (update card, invoices, cancel). */}
+      <BillingCard tier={profile.subscription_tier} />
+
       {/* Sign out */}
       <section className="rounded-xl border border-[#2a2a3a] bg-[#0f0f17] p-5 space-y-3">
         <div className="flex items-center gap-2">
@@ -129,6 +146,74 @@ export default function UserSettingsPage({ onSignedOut }: UserSettingsPageProps)
         </a>
       </section>
     </div>
+  );
+}
+
+function BillingCard({ tier }: { tier: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const isPaid = tier !== "free";
+
+  const go = async (fn: () => Promise<string>) => {
+    setBusy(true);
+    setError("");
+    try {
+      window.location.href = await fn();
+    } catch (err) {
+      // Portal 400 = paid tier but no Stripe customer yet (e.g. comped
+      // account) — the message from the service explains it; show as-is.
+      setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-[#2a2a3a] bg-[#0f0f17] p-5 space-y-3">
+      <div className="flex items-center gap-2">
+        <CreditCard className="w-4 h-4 text-[#00FFB2]" />
+        <h2 className="text-sm font-semibold text-white">Plan & billing</h2>
+      </div>
+
+      {isPaid ? (
+        <>
+          <p className="text-xs text-[#aaaab8]">
+            You're on the{" "}
+            <span className="text-[#00FFB2] uppercase tracking-wide font-semibold">{tier}</span>{" "}
+            plan. Update your payment method, download invoices, or cancel in the
+            billing portal.
+          </p>
+          <button
+            onClick={() => go(openBillingPortal)}
+            disabled={busy}
+            className="px-4 py-2 rounded-md bg-[#16161e] border border-[#2a2a3a] text-white text-sm hover:bg-[#1d1d28] disabled:opacity-50 transition-colors inline-flex items-center gap-2"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            {busy ? "Opening…" : "Manage subscription"}
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="text-xs text-[#aaaab8]">
+            You're on the <span className="text-white font-semibold">Free</span> plan.
+            Pro unlocks cloud sync, team workspaces, hosted judges, and the
+            methodology runner.
+          </p>
+          <button
+            onClick={() => go(() => startCheckout("pro"))}
+            disabled={busy}
+            className="px-4 py-2 rounded-md bg-[#00FFB2] text-black text-sm font-semibold hover:bg-[#00FFB2]/90 disabled:opacity-50 transition-colors inline-flex items-center gap-2"
+          >
+            <Crown className="w-3.5 h-3.5" />
+            {busy ? "Opening checkout…" : "Upgrade to Pro"}
+          </button>
+          <p className="text-[11px] text-[#5a5a6e]">
+            Checkout opens on Stripe. Prices are shown in BRL (R$) at checkout.
+          </p>
+        </>
+      )}
+
+      {error && <p className="text-red-400 text-xs">{error}</p>}
+    </section>
   );
 }
 
