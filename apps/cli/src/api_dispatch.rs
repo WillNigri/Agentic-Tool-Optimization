@@ -1592,7 +1592,7 @@ mod advisor_usage_tests {
             "input_tokens": 100,
             "output_tokens": 50,
             "iterations": [
-                {"type": "executor_message", "input_tokens": 100, "output_tokens": 50},
+                {"type": "message", "input_tokens": 100, "output_tokens": 50},
                 {"type": "advisor_message", "model": "claude-fable-5",
                  "input_tokens": 900, "output_tokens": 300},
                 {"type": "advisor_message", "model": "claude-fable-5",
@@ -1617,7 +1617,7 @@ mod advisor_usage_tests {
             "input_tokens": 10,
             "output_tokens": 5,
             "iterations": [
-                {"type": "executor_message", "input_tokens": 10, "output_tokens": 5},
+                {"type": "message", "input_tokens": 10, "output_tokens": 5},
             ],
         }));
         let o = parse_response(&ANTHROPIC, payload, "claude-haiku-4-5".into(), 10).unwrap();

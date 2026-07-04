@@ -68,6 +68,52 @@ impl CascadeRecipe {
     }
 }
 
+/// An advisor orchestration (Anthropic advisor-tool beta): the EXECUTOR
+/// generates while consulting the (presumably stronger) ADVISOR
+/// mid-generation. One dispatch; the API runs the sub-inference. Advisor
+/// tokens bill at the ADVISOR model's rates and are folded into the
+/// dispatch receipt's cost by the CLI's advisor cost accounting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvisorRecipe {
+    pub executor: String,
+    pub advisor: String,
+}
+
+impl AdvisorRecipe {
+    /// Parse `"<executor>+<advisor>"`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (x, a) = spec
+            .split_once('+')
+            .ok_or_else(|| format!("advisor spec '{spec}' is not <executor>+<advisor>"))?;
+        let (x, a) = (x.trim(), a.trim());
+        if x.is_empty() || a.is_empty() {
+            return Err(format!("advisor spec '{spec}' has an empty member"));
+        }
+        if x == a {
+            return Err(format!(
+                "advisor spec '{spec}' uses the same model twice — the advisor should be a stronger model than the executor"
+            ));
+        }
+        Ok(Self {
+            executor: x.to_string(),
+            advisor: a.to_string(),
+        })
+    }
+
+    /// Virtual-model id in the evidence store, e.g.
+    /// `orch:advisor:v1:claude-haiku-4-5+claude-fable-5`.
+    pub fn id(&self) -> String {
+        format!(
+            "orch:advisor:{ORCHESTRATION_VERSION}:{}+{}",
+            self.executor, self.advisor
+        )
+    }
+
+    pub fn members(&self) -> [&str; 2] {
+        [&self.executor, &self.advisor]
+    }
+}
+
 /// The escalation rule, pure and versioned (see [`ORCHESTRATION_VERSION`]):
 /// escalate when ANY public test failed — or when there is NO public signal
 /// at all (`public_tests == 0`): no signal means unsure, and the cascade's
@@ -110,6 +156,11 @@ pub struct OrchTaskInfo {
     pub primary_public_passed: Option<bool>,
     #[serde(default)]
     pub seat_dispatch_ids: Vec<String>,
+    /// Advisor recipes only: how many advisor_message iterations the
+    /// executor's single dispatch contained (0 = the executor chose not
+    /// to consult). None for cascade recipes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor_calls: Option<i64>,
 }
 
 #[cfg(test)]
@@ -157,6 +208,18 @@ mod tests {
         // Any unknown member → Unknown overall, never a guess.
         assert_eq!(combined_cutoff(&[Some("2025-01"), None]), None);
         assert_eq!(combined_cutoff(&[]), None);
+    }
+
+    #[test]
+    fn advisor_spec_parses_and_rejects_malformed() {
+        let r = AdvisorRecipe::parse("claude-haiku-4-5 + claude-fable-5").unwrap();
+        assert_eq!(r.executor, "claude-haiku-4-5");
+        assert_eq!(r.advisor, "claude-fable-5");
+        assert_eq!(r.id(), "orch:advisor:v1:claude-haiku-4-5+claude-fable-5");
+        assert!(AdvisorRecipe::parse("no-plus").is_err());
+        assert!(AdvisorRecipe::parse("a+").is_err());
+        assert!(AdvisorRecipe::parse("+b").is_err());
+        assert!(AdvisorRecipe::parse("same+same").is_err());
     }
 
     #[test]
