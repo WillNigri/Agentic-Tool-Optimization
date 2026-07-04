@@ -15,6 +15,7 @@ import {
   FolderKanban,
 } from "lucide-react";
 import { pendingCount } from "@/lib/activityPosts";
+import { deriveTrialStatus, TRIAL_STARTED_AT_KEY } from "@/lib/trial";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/hooks/useAuth";
@@ -276,11 +277,26 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
                 <p className="text-xs font-medium truncate">{user?.name || user?.email}</p>
                 {(() => {
                   const tier = (user as { subscription_tier?: string } | null)?.subscription_tier ?? "free";
-                  return tier !== "free" ? (
-                    <p className="text-[10px] text-cs-accent flex items-center gap-1">
-                      <Crown size={9} /> {tier.charAt(0).toUpperCase() + tier.slice(1)}
-                    </p>
-                  ) : (
+                  if (tier !== "free") {
+                    return (
+                      <p className="text-[10px] text-cs-accent flex items-center gap-1">
+                        <Crown size={9} /> {tier.charAt(0).toUpperCase() + tier.slice(1)}
+                      </p>
+                    );
+                  }
+                  // Will's rule (2026-07-04): the countdown must be IN THE
+                  // APP, ambient — a user who never opens Settings still
+                  // sees how many trial days remain, every screen, and one
+                  // click lands on the pay surface.
+                  const trial = deriveTrialStatus(localStorage.getItem(TRIAL_STARTED_AT_KEY));
+                  if (trial.state === "active") {
+                    return (
+                      <p className="text-[10px] text-cs-accent flex items-center gap-1">
+                        {t("nav.trialDays", "Trial · {{days}}d left — Upgrade", { days: trial.daysRemaining })}
+                      </p>
+                    );
+                  }
+                  return (
                     <p className="text-[10px] text-cs-muted flex items-center gap-1">
                       Free · <span className="text-cs-accent">{t("nav.upgrade", "Upgrade")}</span>
                     </p>
