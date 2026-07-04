@@ -1,14 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   BarChart3,
   Key,
   LogOut,
   Crown,
   Users,
+  User as UserIcon,
   Menu,
   X,
   Settings as SettingsIcon,
 } from 'lucide-react';
+import { getMe } from './lib/api';
 import CostDashboard from './CostDashboard';
 import ApiKeysPanel from './ApiKeysPanel';
 import Onboarding from './Onboarding';
@@ -161,6 +164,20 @@ export default function WebDashboard() {
     prevMobileNavOpen.current = mobileNavOpen;
   }, [mobileNavOpen]);
   const [wsRoute, setWsRoute] = useState<WSRoute>({ view: 'teams' });
+
+  // Real tier for the sidebar badge — the crown was hardcoded green for
+  // everyone (same mock leftover the desktop had). Shares the ["me"]
+  // cache with UserSettingsPage. refetchOnWindowFocus 'always' (codex
+  // R1 #2): returning from a Stripe checkout/portal tab must re-read
+  // the tier even inside the global 30s staleTime, or the badge shows
+  // "Free · Upgrade" to someone who just paid.
+  const meQ = useQuery({
+    queryKey: ['me'],
+    queryFn: getMe,
+    enabled: isAuthenticated,
+    refetchOnWindowFocus: 'always',
+  });
+  const tier = meQ.data?.subscription_tier;
 
   // Show onboarding for new users who haven't completed it
   useEffect(() => {
@@ -319,14 +336,37 @@ export default function WebDashboard() {
         </nav>
 
         <div className="p-2 border-t border-[#2a2a3a]">
-          <div className="flex items-center gap-2 px-3 py-2">
-            <div className="w-7 h-7 rounded-full bg-[#00FFB2]/10 border border-[#00FFB2]/30 flex items-center justify-center">
-              <Crown size={14} className="text-[#00FFB2]" />
+          {/* Tier-aware account badge — crown only when actually paid;
+              free users get an explicit Upgrade affordance that lands on
+              the Account panel's billing card. */}
+          <button
+            onClick={() => {
+              handlePanelChange('account');
+              setMobileNavOpen(false);
+            }}
+            data-testid="web-sidebar-account"
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-md text-left hover:bg-[#2a2a3a]/50 transition-colors"
+          >
+            <div className="w-7 h-7 rounded-full bg-[#00FFB2]/10 border border-[#00FFB2]/30 flex items-center justify-center shrink-0">
+              {tier && tier !== 'free' ? (
+                <Crown size={14} className="text-[#00FFB2]" />
+              ) : (
+                <UserIcon size={14} className="text-[#8888a0]" />
+              )}
             </div>
             <div className="min-w-0">
               <p className="text-xs font-medium text-white truncate">{user?.name || user?.email}</p>
+              {tier && (
+                <p className="text-[11px] truncate">
+                  {tier === 'free' ? (
+                    <span className="text-[#00FFB2]">Free · Upgrade</span>
+                  ) : (
+                    <span className="text-[#8888a0] uppercase tracking-wide">{tier}</span>
+                  )}
+                </p>
+              )}
             </div>
-          </div>
+          </button>
           <button
             onClick={logout}
             className="w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm text-[#8888a0] hover:text-red-400 hover:bg-red-500/10 transition-colors"
