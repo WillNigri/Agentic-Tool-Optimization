@@ -308,6 +308,22 @@ pub fn dispatch_with_history(
         if let Some(t) = sampling_temperature {
             body["temperature"] = serde_json::json!(t);
         }
+        // Advisor tool (Anthropic beta 2026-03-01): a faster executor
+        // consults a stronger advisor mid-generation. Env-driven like
+        // ATO_DISPATCH_MAX_TOKENS so bench legs opt in per-dispatch.
+        // BILLING: advisor sub-inference bills at the ADVISOR model's
+        // rates and is reported ONLY in usage.iterations[] — top-level
+        // usage is executor-only. Cost handling reads iterations; a
+        // naive top-level read would silently drop the advisor's share.
+        if let Ok(adv) = std::env::var("ATO_DISPATCH_ADVISOR") {
+            if !adv.trim().is_empty() {
+                body["tools"] = serde_json::json!([{
+                    "type": "advisor_20260301",
+                    "name": "advisor",
+                    "model": adv.trim(),
+                }]);
+            }
+        }
         inject_dispatch_max_tokens(provider.slug, provider.flavor, &mut body, dispatch_max_tokens);
         (url, body, false, true)
     } else {
@@ -353,6 +369,9 @@ pub fn dispatch_with_history(
             req = req
                 .header("x-api-key", &key)
                 .header("anthropic-version", "2023-06-01");
+            if std::env::var("ATO_DISPATCH_ADVISOR").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                req = req.header("anthropic-beta", "advisor-tool-2026-03-01");
+            }
         }
 
         let result = req.json(&body).send();
@@ -975,6 +994,33 @@ pub(crate) fn parse_response(
         let tokens_out = usage["output_tokens"]
             .as_i64()
             .map(|out| out + thinking_tokens.unwrap_or(0));
+        // Advisor iterations (beta): bill-true accounting for the advisor
+        // sub-inference. Top-level usage is EXECUTOR-ONLY by API contract;
+        // advisor tokens appear as usage.iterations[] entries with
+        // type=advisor_message and bill at the ADVISOR model's rates.
+        let advisor_summary: Option<serde_json::Value> = usage["iterations"].as_array().map(|its| {
+            let mut adv_in = 0i64;
+            let mut adv_out = 0i64;
+            let mut adv_model = String::new();
+            for it in its {
+                if it["type"].as_str() == Some("advisor_message") {
+                    adv_in += it["input_tokens"].as_i64().unwrap_or(0);
+                    adv_out += it["output_tokens"].as_i64().unwrap_or(0);
+                    if let Some(m) = it["model"].as_str() {
+                        adv_model = m.to_string();
+                    }
+                }
+            }
+            serde_json::json!({
+                "advisor_model": adv_model,
+                "advisor_tokens_in": adv_in,
+                "advisor_tokens_out": adv_out,
+                "iterations": usage["iterations"],
+            })
+        });
+        if let (Ok(_), Some(s)) = (std::env::var("ATO_DEBUG_USAGE"), advisor_summary.as_ref()) {
+            eprintln!("[ATO_DEBUG_USAGE advisor] {s}");
+        }
         let cache_creation_tokens = usage["cache_creation_input_tokens"].as_i64();
         let cache_read_tokens = usage["cache_read_input_tokens"].as_i64();
         // Surface non-end_turn stop reasons as informational so the

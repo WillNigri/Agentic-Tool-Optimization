@@ -256,17 +256,38 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
       <div className="p-2 border-t border-cs-border space-y-1">
         {isCloudUser ? (
           <>
-            <div className="flex items-center gap-2 px-3 py-2">
+            {/* Clickable account block → Settings (Cloud tab hosts the
+                Account & subscription card). The old block hardcoded a
+                Crown+"Pro" label for EVERY signed-in user — a mock-era
+                leftover that survived into production (Will's live QA,
+                2026-07-04: fresh free accounts wore the crown). The badge
+                now renders the SERVER tier, and free users get their
+                persistent upgrade affordance right here. */}
+            <button
+              onClick={() => onNavigate("settings")}
+              data-testid="sidebar-account"
+              className="w-full flex items-center gap-2 px-3 py-2 rounded-md hover:bg-cs-surface transition-colors text-left"
+              title={t("nav.accountSettings", "Account & subscription")}
+            >
               <div className="w-7 h-7 rounded-full bg-cs-accent/10 border border-cs-accent/30 flex items-center justify-center">
                 <User size={14} className="text-cs-accent" />
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-medium truncate">{user?.name || user?.email}</p>
-                <p className="text-[10px] text-cs-accent flex items-center gap-1">
-                  <Crown size={9} /> Pro
-                </p>
+                {(() => {
+                  const tier = (user as { subscription_tier?: string } | null)?.subscription_tier ?? "free";
+                  return tier !== "free" ? (
+                    <p className="text-[10px] text-cs-accent flex items-center gap-1">
+                      <Crown size={9} /> {tier.charAt(0).toUpperCase() + tier.slice(1)}
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-cs-muted flex items-center gap-1">
+                      Free · <span className="text-cs-accent">{t("nav.upgrade", "Upgrade")}</span>
+                    </p>
+                  );
+                })()}
               </div>
-            </div>
+            </button>
             <button
               onClick={logout}
               className="w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm text-cs-muted hover:text-cs-danger hover:bg-cs-danger/10 transition-colors"
