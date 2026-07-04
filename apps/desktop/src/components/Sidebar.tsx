@@ -265,7 +265,17 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
                 now renders the SERVER tier, and free users get their
                 persistent upgrade affordance right here. */}
             <button
-              onClick={() => onNavigate("settings")}
+              onClick={() => {
+                // Deep-link to the PAY SURFACE, not just the settings shell
+                // (Will's QA on v2.19.1: the click landed on whatever tab
+                // was last open — About — with no payment path in sight).
+                // Both tab levels initialize from these persisted keys.
+                try {
+                  localStorage.setItem("ato.subtab.settings", "cloud");
+                  localStorage.setItem("ato.subtab.settings.cloud", "auth");
+                } catch { /* storage unavailable — plain navigation still works */ }
+                onNavigate("settings");
+              }}
               data-testid="sidebar-account"
               className="w-full flex items-center gap-2 px-3 py-2 rounded-md hover:bg-cs-surface transition-colors text-left"
               title={t("nav.accountSettings", "Account & subscription")}
