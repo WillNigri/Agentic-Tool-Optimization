@@ -654,6 +654,23 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     // skip_serialized when None).
     let any_functional = problems.iter().any(|p| p.is_functional());
     let any_mcq = problems.iter().any(|p| p.answer_key.is_some());
+    // Codex (debate/contrarian review): every orchestration leg builds the
+    // CODE wrappers and grades via grade_problem — MCQ tasks would silently
+    // mis-benchmark as extraction failures. Hard-block all recipes on MCQ
+    // corpora until the legs learn PROMPT_WRAPPER_MCQ + answer-key grading.
+    if any_mcq
+        && (!advisor_recipes.is_empty()
+            || !selfcons_recipes.is_empty()
+            || !refine_recipes.is_empty()
+            || !debate_recipes.is_empty()
+            || !contrarian_recipes.is_empty())
+    {
+        bail!(
+            "orchestration recipes are not supported on multiple-choice problems yet: \
+             the recipe legs use the code-generation contract and grader. Run MCQ \
+             suites single-model."
+        );
+    }
     if any_mcq && !recipes.is_empty() {
         bail!(
             "--cascade is not supported on multiple-choice problems: escalation is \
