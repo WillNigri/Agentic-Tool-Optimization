@@ -89,6 +89,45 @@ pub struct SelfConsistencyRecipe {
     pub samples: u32,
 }
 
+/// Sequential refine (chained-class): the DRAFTER answers, then the
+/// REVIEWER sees prompt + draft and outputs the final (restate if
+/// correct, corrected complete solution if flawed). One-directional
+/// visibility; both dispatches billed. Same-model refine is allowed —
+/// "can a model fix its own draft" is a legitimate variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefineRecipe {
+    pub drafter: String,
+    pub reviewer: String,
+}
+
+impl RefineRecipe {
+    /// Parse `"<drafter>~><reviewer>"`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (d, r) = spec
+            .split_once("~>")
+            .ok_or_else(|| format!("refine spec '{spec}' is not <drafter>~><reviewer>"))?;
+        let (d, r) = (d.trim(), r.trim());
+        if d.is_empty() || r.is_empty() {
+            return Err(format!("refine spec '{spec}' has an empty member"));
+        }
+        Ok(Self {
+            drafter: d.to_string(),
+            reviewer: r.to_string(),
+        })
+    }
+
+    pub fn id(&self) -> String {
+        format!(
+            "orch:refine:{ORCHESTRATION_VERSION}:{}~>{}",
+            self.drafter, self.reviewer
+        )
+    }
+
+    pub fn members(&self) -> [&str; 2] {
+        [&self.drafter, &self.reviewer]
+    }
+}
+
 impl SelfConsistencyRecipe {
     /// Parse `"<model>x<N>"` (N in 2..=9; x3 is the canonical form).
     pub fn parse(spec: &str) -> Result<Self, String> {
@@ -275,6 +314,19 @@ mod tests {
         assert!(SelfConsistencyRecipe::parse("mx1").is_err()); // N=1 is a soloist
         assert!(SelfConsistencyRecipe::parse("mx10").is_err()); // billed cap
         assert!(SelfConsistencyRecipe::parse("x3").is_err());
+    }
+
+    #[test]
+    fn refine_spec_parses_and_rejects_malformed() {
+        let r = RefineRecipe::parse("deepseek-chat ~> claude-sonnet-4-6").unwrap();
+        assert_eq!(r.drafter, "deepseek-chat");
+        assert_eq!(r.reviewer, "claude-sonnet-4-6");
+        assert_eq!(r.id(), "orch:refine:v1:deepseek-chat~>claude-sonnet-4-6");
+        // Same-model refine is a legitimate variant (self-repair).
+        assert!(RefineRecipe::parse("m~>m").is_ok());
+        assert!(RefineRecipe::parse("no-arrow").is_err());
+        assert!(RefineRecipe::parse("a~>").is_err());
+        assert!(RefineRecipe::parse("~>b").is_err());
     }
 
     #[test]
