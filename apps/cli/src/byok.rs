@@ -226,12 +226,40 @@ pub fn apply_byok_env(cmd: &mut Command, db_path: &Path, runtime_name: &str) {
 /// QA-found 2026-06-13: during the dev-team build, gemini's google 503
 /// triggered the chain → anthropic, which had no key, ending the
 /// dispatch entirely. The chain should walk past providers with no auth.
-pub fn has_byok_key_for_provider(db_path: &Path, provider_slug: &str) -> bool {
-    // Codex 2026-06-13: map must stay in sync with the env_var column
-    // of every provider in packages/ato-api-providers/src/lib.rs. If a
-    // provider here returns false, the post-retry fallback walk will
-    // skip it even when a key IS configured — silent ineligibility bug.
-    let env_var = match provider_slug {
+/// Row-existence variant: TRUE iff an active key row is STORED for the
+/// provider (or its env var is set) — WITHOUT attempting decryption.
+///
+/// Route's advisory group ranking needs "is a key configured", not "can
+/// THIS process decrypt it right now": a dev/CI binary without keychain
+/// access (or ATO_MASTER_KEY_B64) fails decryption for every stored key,
+/// which silently demoted every non-env provider to unkeyed and made
+/// `route explain` pick a stale evidence group whose models happened to
+/// ride an env var (2026-07-04 grid-pilot mispick). Dispatch-eligibility
+/// checks must keep using has_byok_key_for_provider — there,
+/// decryptability IS the question.
+pub fn has_stored_key_for_provider(db_path: &Path, provider_slug: &str) -> bool {
+    if provider_env_var(provider_slug)
+        .map(|v| std::env::var(v).map(|s| !s.trim().is_empty()).unwrap_or(false))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let Ok(conn) = crate::db::open_readonly(db_path) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM llm_api_keys
+          WHERE LOWER(provider) = ?1 AND is_active = 1
+          LIMIT 1",
+        [provider_slug],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+/// Env-var name for a provider slug; single source for both key checks.
+fn provider_env_var(provider_slug: &str) -> Option<&'static str> {
+    Some(match provider_slug {
         "anthropic" => "ANTHROPIC_API_KEY",
         "openai" => "OPENAI_API_KEY",
         "google" => "GEMINI_API_KEY",
@@ -241,7 +269,17 @@ pub fn has_byok_key_for_provider(db_path: &Path, provider_slug: &str) -> bool {
         "qwen" => "DASHSCOPE_API_KEY",
         "openrouter" => "OPENROUTER_API_KEY",
         "zai" => "ZAI_API_KEY",
-        _ => return false,
+        _ => return None,
+    })
+}
+
+pub fn has_byok_key_for_provider(db_path: &Path, provider_slug: &str) -> bool {
+    // Codex 2026-06-13: map must stay in sync with the env_var column
+    // of every provider in packages/ato-api-providers/src/lib.rs. If a
+    // provider here returns false, the post-retry fallback walk will
+    // skip it even when a key IS configured — silent ineligibility bug.
+    let Some(env_var) = provider_env_var(provider_slug) else {
+        return false;
     };
     if std::env::var(env_var)
         .map(|v| !v.trim().is_empty())
@@ -311,6 +349,37 @@ mod tests {
             runtime_byok_env("gemini"),
             Some(("GEMINI_API_KEY", "google"))
         );
+    }
+
+    /// The 2026-07-04 grid-pilot regression: a stored key row whose
+    /// ciphertext THIS process cannot decrypt must still count as
+    /// "configured" for the advisory check — and must NOT for the
+    /// dispatch-eligibility check.
+    #[test]
+    fn stored_key_row_counts_without_decryptability() {
+        let dir = std::env::temp_dir().join(format!("ato-byok-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE llm_api_keys (
+                    id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    encrypted_key TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO llm_api_keys (id, provider, encrypted_key, is_active)
+                VALUES ('k1', 'deepseek', 'v1:not-decryptable-by-this-process', 1);",
+            )
+            .unwrap();
+        }
+        // No DEEPSEEK_API_KEY env in the test environment.
+        std::env::remove_var("DEEPSEEK_API_KEY");
+        assert!(has_stored_key_for_provider(&db_path, "deepseek"));
+        assert!(!has_stored_key_for_provider(&db_path, "minimax"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
