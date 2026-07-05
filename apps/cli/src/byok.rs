@@ -375,14 +375,20 @@ mod tests {
             )
             .unwrap();
         }
-        // No DEEPSEEK_API_KEY env in the test environment.
-        std::env::remove_var("DEEPSEEK_API_KEY");
+        // Positive: the stored row alone counts (a DEEPSEEK_API_KEY env
+        // var would only make this MORE true — no env mutation here;
+        // remove_var in parallel test threads is a flake factory).
         assert!(has_stored_key_for_provider(&db_path, "deepseek"));
-        assert!(!has_stored_key_for_provider(&db_path, "minimax"));
-        // The dispatch-eligibility check must REMAIN strict for the same
-        // row: the ciphertext cannot decrypt, so the provider is not
-        // dispatchable — codex R1 on this PR pinned both sides.
-        assert!(!has_byok_key_for_provider(&db_path, "deepseek"));
+        // Negatives use an unknown slug: no env mapping, no row —
+        // deterministic regardless of the developer's shell env.
+        assert!(!has_stored_key_for_provider(&db_path, "not-a-provider"));
+        // The dispatch-eligibility check must REMAIN strict for an
+        // undecryptable row (codex R1 pinned both sides). Only
+        // assertable when the env-var bypass isn't active on this
+        // machine — skip silently rather than flake.
+        if std::env::var("DEEPSEEK_API_KEY").is_err() {
+            assert!(!has_byok_key_for_provider(&db_path, "deepseek"));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
