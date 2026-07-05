@@ -1472,9 +1472,17 @@ fn dispatch_one(
     // Parse the first JSON value and ignore any trailing text.
     let mut de = serde_json::Deserializer::from_str(&stdout[start..]);
     let rec = DispatchReceipt::deserialize(&mut de).context("parse dispatch receipt")?;
+    // Errored dispatches STILL return their receipt (codex R1 on
+    // --self-consistency): an API call that failed after burning tokens
+    // has real billed cost in cost_usd_estimated, and the old
+    // bail-on-error here dropped it before any caller could book it —
+    // every orchestration leg undercounted spend on errored samples.
+    // Callers detect failure via rec.status != "success" / empty
+    // response; Err() is reserved for spawn/JSON failures where no
+    // receipt exists at all.
     if let Some(err) = &rec.error_message {
         if rec.response.as_deref().unwrap_or("").is_empty() {
-            bail!("dispatch reported error: {err}");
+            eprintln!("  dispatch error (cost still booked): {err}");
         }
     }
     Ok(rec)
