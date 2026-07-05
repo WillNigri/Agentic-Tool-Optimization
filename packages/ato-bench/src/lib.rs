@@ -46,7 +46,7 @@ pub use grader::{
 };
 pub use lcb::{import_lcb_jsonl, ImportError, LcbImportOptions, LcbImportResult, LcbRecord};
 pub use orchestration::{
-    AdvisorRecipe, RefineRecipe, SelfConsistencyRecipe,
+    AdvisorRecipe, DebateRecipe, RefineRecipe, SelfConsistencyRecipe,
     combined_cutoff, should_escalate, CascadeRecipe, OrchTaskInfo, ORCHESTRATION_VERSION,
 };
 pub use problem::{ComparisonMode, Language, Problem, TestCase};
