@@ -20,7 +20,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use ato_bench::{
     all_cutoffs, combined_cutoff, cutoff_for_model, grade_problem, grade_problem_subset,
     import_lcb_jsonl, is_parseable_cutoff, select_sandbox, should_escalate, AdvisorRecipe,
-    CascadeRecipe, DebateRecipe, RefineRecipe, SelfConsistencyRecipe,
+    CascadeRecipe, ContrarianRecipe, DebateRecipe, RefineRecipe, SelfConsistencyRecipe,
     CutoffOrigin, DatasetSnapshot, ExecEnv, ExecLimits, GraderConfig, HarnessConfig,
     LcbImportOptions, ModelCutoffInfo, OrchTaskInfo, RunContext, Sampling, SandboxOptions,
     Scorecard, Z_95,
@@ -218,6 +218,14 @@ pub struct RunArgs {
     /// channel-labeled estimates).
     #[arg(long = "debate", value_name = "A<->B")]
     debates: Vec<String>,
+
+    /// Bench CONTRARIAN-LEAD as a virtual model: "<leader>>!<contrarian>".
+    /// The leader answers; the contrarian sees the transcript with an
+    /// explicit REFUTE role (find a concrete flaw and correct it, or
+    /// restate only after genuine effort). The final is the contrarian's
+    /// output. The anti-anchoring control for the shared class.
+    #[arg(long = "contrarian", value_name = "LEADER>!CONTRARIAN")]
+    contrarians: Vec<String>,
 }
 
 /// Advisor block inside the dispatch receipt (advisor-tool beta runs).
@@ -559,14 +567,31 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         .iter()
         .flat_map(|r| r.members().map(String::from))
         .collect();
+    let contrarian_recipes: Vec<ContrarianRecipe> = args
+        .contrarians
+        .iter()
+        .map(|s| ContrarianRecipe::parse(s).map_err(|e| anyhow!(e)))
+        .collect::<Result<_>>()?;
+    for r in &contrarian_recipes {
+        for m in r.members() {
+            if ato_pricing::provider_for_model(m).is_none() {
+                bail!("unknown provider for --contrarian member '{m}' — is it in the pricing registry?");
+            }
+        }
+    }
+    let contrarian_members: Vec<String> = contrarian_recipes
+        .iter()
+        .flat_map(|r| r.members().map(String::from))
+        .collect();
     if models.is_empty()
         && recipes.is_empty()
         && advisor_recipes.is_empty()
         && selfcons_recipes.is_empty()
         && refine_recipes.is_empty()
         && debate_recipes.is_empty()
+        && contrarian_recipes.is_empty()
     {
-        bail!("no models given (--models) and no --cascade/--advisor/--self-consistency/--refine/--debate recipes");
+        bail!("no models given (--models) and no --cascade/--advisor/--self-consistency/--refine/--debate/--contrarian recipes");
     }
     // Every override must name a model in this run. A typo'd key would
     // otherwise be silently ignored while the registry (or nothing) decides
@@ -579,6 +604,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             && !selfcons_members.iter().any(|m| m == key)
             && !refine_members.iter().any(|m| m == key)
             && !debate_members.iter().any(|m| m == key)
+            && !contrarian_members.iter().any(|m| m == key)
         {
             bail!(
                 "--model-cutoff given for '{key}', which is not in --models ({}) or any --cascade/--advisor member",
@@ -1881,6 +1907,216 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
             "debate verified-pick rate: {verified_picks}/{} tasks",
             problems.len()
         );
+
+        let dataset = DatasetSnapshot {
+            source: match args.format.as_str() {
+                "gpqa" => "gpqa".to_string(),
+                _ => "livecodebench".to_string(),
+            },
+            version_tag: args.lcb_version.clone(),
+            revision: args
+                .lcb_revision
+                .clone()
+                .or_else(|| Some(content_sha.clone())),
+            task_ids: problems.iter().map(|p| p.id.clone()).collect(),
+            run_date: run_date.clone(),
+        };
+        let sc = Scorecard {
+            model: recipe.id(),
+            provider: provider_label.clone(),
+            dataset,
+            harness: harness.clone(),
+            env: env.clone(),
+            model_cutoff: cutoff_info.clone(),
+            suite: suite_manifest.as_ref().map(|m| ato_bench::SuiteInfo {
+                suite: m.suite.clone(),
+                version: m.version.clone(),
+            }),
+            totals: Some(ato_bench::RunTotals {
+                cost_usd: totals.cost_usd,
+                dispatch_ms: totals.dispatch_ms,
+                tokens_in: totals.tokens_in,
+                tokens_out: totals.tokens_out,
+                dispatch_errors: totals.dispatch_errors,
+            }),
+            receipts,
+        };
+        print_scorecard(&sc, &totals);
+        if !args.no_save {
+            match save_receipt(&sc) {
+                Ok(path) => eprintln!("Receipt saved to {} (evidence for `ato route`)", path.display()),
+                Err(e) => eprintln!("warning: could not save receipt to the local store: {e}"),
+            }
+        }
+        scorecards.push(sc);
+    }
+
+    // ---- contrarian-lead: leader answers, contrarian must refute. ----
+    for recipe in &contrarian_recipes {
+        let member_providers: Vec<String> = recipe
+            .members()
+            .iter()
+            .map(|m| {
+                ato_pricing::provider_for_model(m)
+                    .expect("validated above")
+                    .to_string()
+            })
+            .collect();
+        let member_runtimes: Vec<String> = member_providers
+            .iter()
+            .map(|p| dispatch_runtime_for(p, args.via_subscription_cli))
+            .collect::<Result<_>>()?;
+        let provider_label = member_providers.join(",");
+        let member_cutoffs: Vec<Option<ModelCutoffInfo>> = recipe
+            .members()
+            .iter()
+            .map(|m| resolve_cutoff(m, &cutoff_overrides))
+            .collect();
+        let combined = combined_cutoff(
+            &member_cutoffs
+                .iter()
+                .map(|c| c.as_ref().map(|i| i.cutoff.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let derivation: Vec<String> = recipe
+            .members()
+            .iter()
+            .zip(member_cutoffs.iter())
+            .map(|(m, c)| match c {
+                Some(i) => format!("{m}={} ({:?})", i.cutoff, i.origin),
+                None => format!("{m}=unknown"),
+            })
+            .collect();
+        let cutoff_info = combined.map(|cutoff| ModelCutoffInfo {
+            cutoff,
+            kind: "latest-of-members".into(),
+            source: format!("derived from: {}", derivation.join(", ")),
+            origin: CutoffOrigin::Derived,
+        });
+
+        eprintln!(
+            "\n=== Benchmarking contrarian {} over {} problems (lead → refute) ===",
+            recipe.id(),
+            problems.len(),
+        );
+
+        let mut receipts = Vec::with_capacity(problems.len());
+        let mut totals = DispatchTotals::default();
+        for (i, problem) in problems.iter().enumerate() {
+            let prompt = if problem.is_functional() {
+                PROMPT_WRAPPER_FUNCTIONAL
+                    .replace("{{problem}}", &problem.prompt)
+                    .replace(
+                        "{{starter_code}}",
+                        problem.starter_code.as_deref().unwrap_or(""),
+                    )
+            } else {
+                PROMPT_WRAPPER.replace("{{problem}}", &problem.prompt)
+            };
+            let wr_id = uuid::Uuid::new_v4().to_string();
+            let orch_ctx = RunContext {
+                model: recipe.id(),
+                provider: provider_label.clone(),
+                model_revision: None,
+                model_cutoff: cutoff_info.as_ref().map(|c| c.cutoff.clone()),
+                sampling: harness.sampling.clone(),
+            };
+
+            let mut seat_ids: Vec<String> = Vec::new();
+            let book = |rec: &DispatchReceipt, totals: &mut DispatchTotals| {
+                totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
+                totals.tokens_in += rec.tokens_in.unwrap_or(0);
+                totals.tokens_out += rec.tokens_out.unwrap_or(0);
+                totals.dispatch_ms += rec.duration_ms.unwrap_or(0);
+                if rec.status.as_deref() != Some("success") {
+                    totals.dispatch_errors += 1;
+                }
+            };
+
+            // Round 1: the leader answers in the war-room.
+            let lead_answer = match dispatch_one(
+                &exe,
+                &member_runtimes[0],
+                &recipe.leader,
+                &prompt,
+                db_path,
+                effective_temperature,
+                args.max_tokens,
+                &wr_id,
+                None,
+                None,
+            ) {
+                Ok(rec) => {
+                    book(&rec, &mut totals);
+                    if let Some(id) = rec.id {
+                        seat_ids.push(id);
+                    }
+                    rec.response.unwrap_or_default()
+                }
+                Err(e) => {
+                    totals.dispatch_errors += 1;
+                    eprintln!("  [{}/{}] leader dispatch error: {e}", i + 1, problems.len());
+                    String::new()
+                }
+            };
+
+            // Round 2: the contrarian sees the transcript with a REFUTE role.
+            let refute_prompt = format!(
+                "{prompt}\n\n---\nRound 2: the war-room transcript above shows a proposed \
+                 solution. Your role is to REFUTE it: hunt for a concrete flaw, bug, or \
+                 counterexample. If you find one, output a corrected COMPLETE solution as a \
+                 code block. Only if after genuine effort you find no flaw, restate the \
+                 solution as a complete code block."
+            );
+            let final_resp = match dispatch_one(
+                &exe,
+                &member_runtimes[1],
+                &recipe.contrarian,
+                &refute_prompt,
+                db_path,
+                effective_temperature,
+                args.max_tokens,
+                &wr_id,
+                None,
+                Some(2),
+            ) {
+                Ok(rec) => {
+                    book(&rec, &mut totals);
+                    if let Some(id) = rec.id {
+                        seat_ids.push(id);
+                    }
+                    let r = rec.response.unwrap_or_default();
+                    if r.is_empty() { lead_answer.clone() } else { r }
+                }
+                Err(e) => {
+                    totals.dispatch_errors += 1;
+                    eprintln!("  [{}/{}] contrarian dispatch error: {e}", i + 1, problems.len());
+                    lead_answer.clone()
+                }
+            };
+
+            let mut receipt = grade_problem(
+                problem,
+                &final_resp,
+                &orch_ctx,
+                &harness.grader,
+                sandbox.as_ref(),
+            );
+            receipt.orchestration = Some(OrchTaskInfo {
+                escalated: false,
+                primary_public_passed: None,
+                seat_dispatch_ids: seat_ids,
+                advisor_calls: None,
+            });
+            eprintln!(
+                "  [{}/{}] {} → {}",
+                i + 1,
+                problems.len(),
+                problem.id,
+                if receipt.pass { "PASS" } else { "fail" },
+            );
+            receipts.push(receipt);
+        }
 
         let dataset = DatasetSnapshot {
             source: match args.format.as_str() {
