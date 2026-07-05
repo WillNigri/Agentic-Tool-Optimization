@@ -379,6 +379,10 @@ mod tests {
         std::env::remove_var("DEEPSEEK_API_KEY");
         assert!(has_stored_key_for_provider(&db_path, "deepseek"));
         assert!(!has_stored_key_for_provider(&db_path, "minimax"));
+        // The dispatch-eligibility check must REMAIN strict for the same
+        // row: the ciphertext cannot decrypt, so the provider is not
+        // dispatchable — codex R1 on this PR pinned both sides.
+        assert!(!has_byok_key_for_provider(&db_path, "deepseek"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
