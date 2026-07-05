@@ -79,6 +79,46 @@ pub struct AdvisorRecipe {
     pub advisor: String,
 }
 
+/// Self-consistency (blind-class): N independent samples from ONE model,
+/// vote-selected. Where public tests exist the vote is TEST-VERIFIED
+/// (candidates that pass all public tests outrank those that don't);
+/// majority-of-identical-answers is the fallback, first-sample the tiebreak.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfConsistencyRecipe {
+    pub model: String,
+    pub samples: u32,
+}
+
+impl SelfConsistencyRecipe {
+    /// Parse `"<model>x<N>"` (N in 2..=9; x3 is the canonical form).
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (m, n) = spec
+            .rsplit_once('x')
+            .ok_or_else(|| format!("self-consistency spec '{spec}' is not <model>xN"))?;
+        let m = m.trim();
+        let n: u32 = n
+            .trim()
+            .parse()
+            .map_err(|_| format!("self-consistency spec '{spec}': N must be a number"))?;
+        if m.is_empty() {
+            return Err(format!("self-consistency spec '{spec}' has an empty model"));
+        }
+        if !(2..=9).contains(&n) {
+            return Err(format!(
+                "self-consistency spec '{spec}': N must be 2..=9 (every sample is billed)"
+            ));
+        }
+        Ok(Self { model: m.to_string(), samples: n })
+    }
+
+    pub fn id(&self) -> String {
+        format!(
+            "orch:selfcons:{ORCHESTRATION_VERSION}:{}x{}",
+            self.model, self.samples
+        )
+    }
+}
+
 impl AdvisorRecipe {
     /// Parse `"<executor>+<advisor>"`.
     pub fn parse(spec: &str) -> Result<Self, String> {
@@ -220,6 +260,21 @@ mod tests {
         assert!(AdvisorRecipe::parse("a+").is_err());
         assert!(AdvisorRecipe::parse("+b").is_err());
         assert!(AdvisorRecipe::parse("same+same").is_err());
+    }
+
+    #[test]
+    fn selfcons_spec_parses_and_rejects_malformed() {
+        let r = SelfConsistencyRecipe::parse("deepseek-chat x3").unwrap();
+        assert_eq!(r.model, "deepseek-chat");
+        assert_eq!(r.samples, 3);
+        assert_eq!(r.id(), "orch:selfcons:v1:deepseek-chatx3");
+        // rsplit_once: model names containing 'x' still parse (last x wins).
+        let r2 = SelfConsistencyRecipe::parse("grok-xxx x2").unwrap();
+        assert_eq!(r2.model, "grok-xxx");
+        assert!(SelfConsistencyRecipe::parse("no-count").is_err());
+        assert!(SelfConsistencyRecipe::parse("mx1").is_err()); // N=1 is a soloist
+        assert!(SelfConsistencyRecipe::parse("mx10").is_err()); // billed cap
+        assert!(SelfConsistencyRecipe::parse("x3").is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use ato_bench::{
     all_cutoffs, combined_cutoff, cutoff_for_model, grade_problem, grade_problem_subset,
     import_lcb_jsonl, is_parseable_cutoff, select_sandbox, should_escalate, AdvisorRecipe,
-    CascadeRecipe,
+    CascadeRecipe, SelfConsistencyRecipe,
     CutoffOrigin, DatasetSnapshot, ExecEnv, ExecLimits, GraderConfig, HarnessConfig,
     LcbImportOptions, ModelCutoffInfo, OrchTaskInfo, RunContext, Sampling, SandboxOptions,
     Scorecard, Z_95,
@@ -191,6 +191,16 @@ pub struct RunArgs {
     /// runs in the same evidence group as --models and --cascade.
     #[arg(long = "advisor", value_name = "EXECUTOR+ADVISOR")]
     advisors: Vec<String>,
+
+    /// Bench SELF-CONSISTENCY as a virtual model: "<model>xN" (e.g.
+    /// deepseek-chatx3). N independent samples at provider-default
+    /// sampling; where public tests exist the vote is TEST-VERIFIED
+    /// (public-pass candidates outrank the rest), majority-of-identical
+    /// answers is the fallback, first sample the tiebreak. Every sample
+    /// is billed. Requires --provider-default-sampling (greedy samples
+    /// would be N copies of one answer).
+    #[arg(long = "self-consistency", value_name = "MODELxN")]
+    self_consistency: Vec<String>,
 }
 
 /// Advisor block inside the dispatch receipt (advisor-tool beta runs).
@@ -479,8 +489,29 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         .iter()
         .flat_map(|r| r.members().map(String::from))
         .collect();
-    if models.is_empty() && recipes.is_empty() && advisor_recipes.is_empty() {
-        bail!("no models given (--models) and no --cascade/--advisor recipes");
+    let selfcons_recipes: Vec<SelfConsistencyRecipe> = args
+        .self_consistency
+        .iter()
+        .map(|s| SelfConsistencyRecipe::parse(s).map_err(|e| anyhow!(e)))
+        .collect::<Result<_>>()?;
+    for r in &selfcons_recipes {
+        if ato_pricing::provider_for_model(&r.model).is_none() {
+            bail!(
+                "unknown provider for --self-consistency model '{}' — is it in the pricing registry?",
+                r.model
+            );
+        }
+    }
+    if !selfcons_recipes.is_empty() && !args.provider_default_sampling {
+        bail!(
+            "--self-consistency requires --provider-default-sampling: pinned/greedy \
+             sampling makes the N samples near-identical and the vote decorative."
+        );
+    }
+    let selfcons_members: Vec<String> =
+        selfcons_recipes.iter().map(|r| r.model.clone()).collect();
+    if models.is_empty() && recipes.is_empty() && advisor_recipes.is_empty() && selfcons_recipes.is_empty() {
+        bail!("no models given (--models) and no --cascade/--advisor/--self-consistency recipes");
     }
     // Every override must name a model in this run. A typo'd key would
     // otherwise be silently ignored while the registry (or nothing) decides
@@ -490,6 +521,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         if !models.iter().any(|m| m == key)
             && !cascade_members.iter().any(|m| m == key)
             && !advisor_members.iter().any(|m| m == key)
+            && !selfcons_members.iter().any(|m| m == key)
         {
             bail!(
                 "--model-cutoff given for '{key}', which is not in --models ({}) or any --cascade/--advisor member",
@@ -503,6 +535,12 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
     } else {
         Some(args.temperature)
     };
+    if args.via_subscription_cli && !selfcons_recipes.is_empty() {
+        bail!(
+            "--via-subscription-cli does not support --self-consistency yet: per-sample \
+             receipts need API dispatch accounting. Run self-consistency on direct API dispatch."
+        );
+    }
     if args.via_subscription_cli && !advisor_recipes.is_empty() {
         bail!(
             "--via-subscription-cli does not support --advisor: the advisor tool is a              Messages-API beta (anthropic-beta header) that the CLI channel can't carry.              Run advisor recipes on direct API dispatch."
@@ -1151,6 +1189,201 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
         scorecards.push(sc);
     }
 
+    // ---- self-consistency: N blind samples, test-verified vote. ----
+    for recipe in &selfcons_recipes {
+        let provider = ato_pricing::provider_for_model(&recipe.model)
+            .expect("validated above")
+            .to_string();
+        let cutoff_info = resolve_cutoff(&recipe.model, &cutoff_overrides);
+
+        eprintln!(
+            "\n=== Benchmarking self-consistency {} over {} problems ({} blind samples/task) ===",
+            recipe.id(),
+            problems.len(),
+            recipe.samples,
+        );
+
+        let mut receipts = Vec::with_capacity(problems.len());
+        let mut totals = DispatchTotals::default();
+        let mut verified_picks = 0usize;
+        for (i, problem) in problems.iter().enumerate() {
+            let prompt = if problem.is_functional() {
+                PROMPT_WRAPPER_FUNCTIONAL
+                    .replace("{{problem}}", &problem.prompt)
+                    .replace(
+                        "{{starter_code}}",
+                        problem.starter_code.as_deref().unwrap_or(""),
+                    )
+            } else {
+                PROMPT_WRAPPER.replace("{{problem}}", &problem.prompt)
+            };
+            let wr_id = uuid::Uuid::new_v4().to_string();
+            let orch_ctx = RunContext {
+                model: recipe.id(),
+                provider: provider.clone(),
+                model_revision: None,
+                model_cutoff: cutoff_info.as_ref().map(|c| c.cutoff.clone()),
+                sampling: harness.sampling.clone(),
+            };
+
+            let mut seat_ids: Vec<String> = Vec::new();
+            let mut candidates: Vec<String> = Vec::new();
+            for _s in 0..recipe.samples {
+                match dispatch_one(
+                    &exe,
+                    &provider,
+                    &recipe.model,
+                    &prompt,
+                    db_path,
+                    effective_temperature,
+                    args.max_tokens,
+                    &wr_id,
+                    None,
+                ) {
+                    Ok(rec) => {
+                        totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
+                        totals.tokens_in += rec.tokens_in.unwrap_or(0);
+                        totals.tokens_out += rec.tokens_out.unwrap_or(0);
+                        totals.dispatch_ms += rec.duration_ms.unwrap_or(0);
+                        if rec.status.as_deref() != Some("success") {
+                            totals.dispatch_errors += 1;
+                        }
+                        if let Some(id) = rec.id {
+                            seat_ids.push(id);
+                        }
+                        candidates.push(rec.response.unwrap_or_default());
+                    }
+                    Err(e) => {
+                        totals.dispatch_errors += 1;
+                        eprintln!(
+                            "  [{}/{}] sample dispatch error: {e}",
+                            i + 1,
+                            problems.len()
+                        );
+                        candidates.push(String::new());
+                    }
+                }
+            }
+
+            // Vote. Test-verified first: candidates whose code passes ALL
+            // public tests outrank the rest (the same verifiable signal the
+            // cascade escalates on — no judge model, no vibes). Within the
+            // pool: exact-duplicate majority, then first-sample order.
+            let verified: Vec<usize> = if problem.public_tests > 0 {
+                candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, resp)| {
+                        if resp.is_empty() {
+                            return false;
+                        }
+                        let pre = grade_problem_subset(
+                            problem,
+                            resp,
+                            &orch_ctx,
+                            &harness.grader,
+                            sandbox.as_ref(),
+                            Some(problem.public_tests),
+                        );
+                        pre.pass
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let pool: Vec<usize> = if !verified.is_empty() {
+                verified_picks += 1;
+                verified.clone()
+            } else {
+                (0..candidates.len()).collect()
+            };
+            // Exact-duplicate majority inside the pool; ties → earliest.
+            let mut best_idx = pool[0];
+            let mut best_count = 0usize;
+            for &idx in &pool {
+                let count = pool
+                    .iter()
+                    .filter(|&&j| candidates[j] == candidates[idx])
+                    .count();
+                if count > best_count {
+                    best_count = count;
+                    best_idx = idx;
+                }
+            }
+            let chosen = &candidates[best_idx];
+
+            let mut receipt = grade_problem(
+                problem,
+                chosen,
+                &orch_ctx,
+                &harness.grader,
+                sandbox.as_ref(),
+            );
+            receipt.orchestration = Some(OrchTaskInfo {
+                escalated: false,
+                primary_public_passed: None,
+                seat_dispatch_ids: seat_ids,
+                advisor_calls: None,
+            });
+            eprintln!(
+                "  [{}/{}] {} → {}{}",
+                i + 1,
+                problems.len(),
+                problem.id,
+                if receipt.pass { "PASS" } else { "fail" },
+                if verified.is_empty() { "  (no verified candidate)" } else { "  (test-verified pick)" },
+            );
+            receipts.push(receipt);
+        }
+        eprintln!(
+            "self-consistency verified-pick rate: {verified_picks}/{} tasks",
+            problems.len()
+        );
+
+        let dataset = DatasetSnapshot {
+            source: match args.format.as_str() {
+                "gpqa" => "gpqa".to_string(),
+                _ => "livecodebench".to_string(),
+            },
+            version_tag: args.lcb_version.clone(),
+            revision: args
+                .lcb_revision
+                .clone()
+                .or_else(|| Some(content_sha.clone())),
+            task_ids: problems.iter().map(|p| p.id.clone()).collect(),
+            run_date: run_date.clone(),
+        };
+        let sc = Scorecard {
+            model: recipe.id(),
+            provider: provider.clone(),
+            dataset,
+            harness: harness.clone(),
+            env: env.clone(),
+            model_cutoff: cutoff_info.clone(),
+            suite: suite_manifest.as_ref().map(|m| ato_bench::SuiteInfo {
+                suite: m.suite.clone(),
+                version: m.version.clone(),
+            }),
+            totals: Some(ato_bench::RunTotals {
+                cost_usd: totals.cost_usd,
+                dispatch_ms: totals.dispatch_ms,
+                tokens_in: totals.tokens_in,
+                tokens_out: totals.tokens_out,
+                dispatch_errors: totals.dispatch_errors,
+            }),
+            receipts,
+        };
+        print_scorecard(&sc, &totals);
+        if !args.no_save {
+            match save_receipt(&sc) {
+                Ok(path) => eprintln!("Receipt saved to {} (evidence for `ato route`)", path.display()),
+                Err(e) => eprintln!("warning: could not save receipt to the local store: {e}"),
+            }
+        }
+        scorecards.push(sc);
+    }
+
     if let Some(out) = &args.out {
         let json = serde_json::to_string_pretty(&scorecards)?;
         std::fs::write(out, json).with_context(|| format!("write {}", out.display()))?;
@@ -1239,9 +1472,17 @@ fn dispatch_one(
     // Parse the first JSON value and ignore any trailing text.
     let mut de = serde_json::Deserializer::from_str(&stdout[start..]);
     let rec = DispatchReceipt::deserialize(&mut de).context("parse dispatch receipt")?;
+    // Errored dispatches STILL return their receipt (codex R1 on
+    // --self-consistency): an API call that failed after burning tokens
+    // has real billed cost in cost_usd_estimated, and the old
+    // bail-on-error here dropped it before any caller could book it —
+    // every orchestration leg undercounted spend on errored samples.
+    // Callers detect failure via rec.status != "success" / empty
+    // response; Err() is reserved for spawn/JSON failures where no
+    // receipt exists at all.
     if let Some(err) = &rec.error_message {
         if rec.response.as_deref().unwrap_or("").is_empty() {
-            bail!("dispatch reported error: {err}");
+            eprintln!("  dispatch error (cost still booked): {err}");
         }
     }
     Ok(rec)
