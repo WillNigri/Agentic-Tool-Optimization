@@ -294,7 +294,10 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     // 2. Key availability per provider slug (env var or the desktop's
     //    llm_api_keys table — same check the dispatch fallback chain uses).
     let db = PathBuf::from(db_path);
-    let keyed = |provider: &str| crate::byok::has_byok_key_for_provider(&db, provider);
+    // Row-existence, NOT decryptability: route is advisory and must rank
+    // evidence the same regardless of whether THIS process holds the
+    // master key (see has_stored_key_for_provider docs).
+    let keyed = |provider: &str| crate::byok::has_stored_key_for_provider(&db, provider);
 
     // 3. Pick the evidence group to decide from. Only hash-identical
     //    receipts are comparable; among groups the ranking is (route v2):
@@ -309,6 +312,19 @@ fn explain(args: ExplainArgs, db_path: &str) -> Result<()> {
     //         the headline)
     //      4. latest run_date.
     let group_score = |g: &EvidenceGroup| group_rank_key(&g.model_evidence(), &keyed);
+    if std::env::var("ATO_ROUTE_DEBUG").is_ok() {
+        for g in &load.groups {
+            let ev = g.model_evidence();
+            let key = group_rank_key(&ev, &keyed);
+            eprintln!(
+                "[route-debug] ds={} harness={} score={:?} models={:?}",
+                &g.dataset_hash[..8],
+                &g.harness_hash[..8],
+                key,
+                ev.iter().map(|m| format!("{}(clean{}/all{})", m.model, m.clean_n, m.all_n)).collect::<Vec<_>>()
+            );
+        }
+    }
     let chosen = load
         .groups
         .iter()
