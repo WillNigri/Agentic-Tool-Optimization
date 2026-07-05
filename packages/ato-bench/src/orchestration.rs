@@ -111,6 +111,47 @@ pub struct DebateRecipe {
     pub b: String,
 }
 
+/// Contrarian-lead (shared-class, anti-anchoring control): A answers in
+/// round 1; B's round-2 role is to REFUTE — find a concrete flaw or
+/// counterexample and correct it, or (only after genuine effort)
+/// restate. The final is B's output. Same war-room mechanics as debate
+/// but with structured disagreement instead of symmetric finals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContrarianRecipe {
+    pub leader: String,
+    pub contrarian: String,
+}
+
+impl ContrarianRecipe {
+    /// Parse `"<leader>>!<contrarian>"`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (l, c) = spec
+            .split_once(">!")
+            .ok_or_else(|| format!("contrarian spec '{spec}' is not <leader>>!<contrarian>"))?;
+        let (l, c) = (l.trim(), c.trim());
+        if l.is_empty() || c.is_empty() {
+            return Err(format!("contrarian spec '{spec}' has an empty member"));
+        }
+        if l == c {
+            return Err(format!(
+                "contrarian spec '{spec}' uses the same model twice — refuting yourself is just refine"
+            ));
+        }
+        Ok(Self { leader: l.to_string(), contrarian: c.to_string() })
+    }
+
+    pub fn id(&self) -> String {
+        format!(
+            "orch:contrarian:{ORCHESTRATION_VERSION}:{}>!{}",
+            self.leader, self.contrarian
+        )
+    }
+
+    pub fn members(&self) -> [&str; 2] {
+        [&self.leader, &self.contrarian]
+    }
+}
+
 impl DebateRecipe {
     /// Parse `"<a><-><b>"`.
     pub fn parse(spec: &str) -> Result<Self, String> {
@@ -377,6 +418,18 @@ mod tests {
         assert!(DebateRecipe::parse("a<->").is_err());
         assert!(DebateRecipe::parse("<->b").is_err());
         assert!(DebateRecipe::parse("same<->same").is_err());
+    }
+
+    #[test]
+    fn contrarian_spec_parses_and_rejects_malformed() {
+        let r = ContrarianRecipe::parse("deepseek-chat >! gemini-3-flash-preview").unwrap();
+        assert_eq!(r.leader, "deepseek-chat");
+        assert_eq!(r.contrarian, "gemini-3-flash-preview");
+        assert_eq!(r.id(), "orch:contrarian:v1:deepseek-chat>!gemini-3-flash-preview");
+        assert!(ContrarianRecipe::parse("no-marker").is_err());
+        assert!(ContrarianRecipe::parse("a>!").is_err());
+        assert!(ContrarianRecipe::parse(">!b").is_err());
+        assert!(ContrarianRecipe::parse("same>!same").is_err());
     }
 
     #[test]
