@@ -100,6 +100,44 @@ pub struct RefineRecipe {
     pub reviewer: String,
 }
 
+/// Debate 2-round (shared-class): both models answer independently in
+/// round 1 (same war-room), then each sees the full peer transcript and
+/// gives a FINAL answer in round 2. Selection between the two finals is
+/// the same verifiable public-test vote as self-consistency; first
+/// member is the tiebreak. All four dispatches are billed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebateRecipe {
+    pub a: String,
+    pub b: String,
+}
+
+impl DebateRecipe {
+    /// Parse `"<a><-><b>"`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (a, b) = spec
+            .split_once("<->")
+            .ok_or_else(|| format!("debate spec '{spec}' is not <a><-><b>"))?;
+        let (a, b) = (a.trim(), b.trim());
+        if a.is_empty() || b.is_empty() {
+            return Err(format!("debate spec '{spec}' has an empty member"));
+        }
+        if a == b {
+            return Err(format!(
+                "debate spec '{spec}' uses the same model twice — a debate needs a second perspective (use self-consistency for same-model redundancy)"
+            ));
+        }
+        Ok(Self { a: a.to_string(), b: b.to_string() })
+    }
+
+    pub fn id(&self) -> String {
+        format!("orch:debate:{ORCHESTRATION_VERSION}:{}<->{}", self.a, self.b)
+    }
+
+    pub fn members(&self) -> [&str; 2] {
+        [&self.a, &self.b]
+    }
+}
+
 impl RefineRecipe {
     /// Parse `"<drafter>~><reviewer>"`.
     pub fn parse(spec: &str) -> Result<Self, String> {
@@ -327,6 +365,18 @@ mod tests {
         assert!(RefineRecipe::parse("no-arrow").is_err());
         assert!(RefineRecipe::parse("a~>").is_err());
         assert!(RefineRecipe::parse("~>b").is_err());
+    }
+
+    #[test]
+    fn debate_spec_parses_and_rejects_malformed() {
+        let r = DebateRecipe::parse("claude-sonnet-4-6 <-> gpt-5").unwrap();
+        assert_eq!(r.a, "claude-sonnet-4-6");
+        assert_eq!(r.b, "gpt-5");
+        assert_eq!(r.id(), "orch:debate:v1:claude-sonnet-4-6<->gpt-5");
+        assert!(DebateRecipe::parse("no-arrows").is_err());
+        assert!(DebateRecipe::parse("a<->").is_err());
+        assert!(DebateRecipe::parse("<->b").is_err());
+        assert!(DebateRecipe::parse("same<->same").is_err());
     }
 
     #[test]
