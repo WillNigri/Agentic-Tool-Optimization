@@ -447,6 +447,16 @@ export async function getSharedDetail(
   return normalizeSharedDetail(kind, raw);
 }
 
+// ──────────────────────────────────────────────────────────────────
+// Replays — curated benchmark war-room snapshots, any authenticated
+// account can fetch by id. Same shape as SharedDetail; no per-kind
+// id-column normalization needed (backend returns the canonical form).
+// ──────────────────────────────────────────────────────────────────
+
+export async function getReplayDetail(replayId: string): Promise<SharedDetail> {
+  return apiRequest<SharedDetail>(`/replays/${encodeURIComponent(replayId)}`);
+}
+
 export async function backfillTeamEvents(
   teamId: string,
   kind: SharedResourceKind,
