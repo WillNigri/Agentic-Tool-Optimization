@@ -75,8 +75,9 @@ function OpenInDesktopPlaceholder({ kind }: { kind: SharedResourceKind }) {
 /**
  * Snapshot section: routes to per-kind renderer or placeholder.
  * Only rendered when encryption_mode === 'plaintext'.
+ * Exported so ReplayPage can reuse it without duplicating renderer logic.
  */
-function SnapshotSection({
+export function SnapshotSection({
   detail,
   kind,
 }: {

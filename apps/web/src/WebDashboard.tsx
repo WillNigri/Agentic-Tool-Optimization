@@ -20,7 +20,56 @@ import TeamWorkspacePage from './teamWorkspace/TeamWorkspacePage';
 import SharedResourceDetailPage from './teamWorkspace/SharedResourceDetailPage';
 import TeamSettingsPage from './teamWorkspace/TeamSettingsPage';
 import UserSettingsPage from './UserSettingsPage';
+import ReplayPage from './replay/ReplayPage';
+import ReplayGallery from './replay/ReplayGallery';
 import { type SharedResourceKind, type TeamRow } from './lib/api';
+
+// ──────────────────────────────────────────────────────────────────
+// Replay deep-link helpers
+// ──────────────────────────────────────────────────────────────────
+
+/**
+ * Read a `?replay=<id>` query param (primary) or `#replay=<id>` hash
+ * (fallback) from the current URL. Called synchronously in useState
+ * initializer so it runs before any useEffect clears the URL (e.g.
+ * the OAuth token handler).
+ */
+function getInitialReplayId(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const fromQuery = params.get('replay');
+  if (fromQuery) return fromQuery;
+  // Hash fallback: #replay=<id>
+  const hash = window.location.hash;
+  if (hash.startsWith('#replay=')) {
+    return decodeURIComponent(hash.slice('#replay='.length));
+  }
+  return null;
+}
+
+/** Remove the ?replay= param from the visible URL without a page reload. */
+function clearReplayUrlParam(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('replay');
+  // Also clear hash form if present
+  if (url.hash.startsWith('#replay=')) url.hash = '';
+  window.history.replaceState({}, '', url.toString());
+}
+
+/** True when the URL requests the replay gallery index (`?replays`). */
+function getInitialGallery(): boolean {
+  return new URLSearchParams(window.location.search).has('replays');
+}
+
+/** Point the visible URL at a single replay, the gallery index, or neither. */
+function setReplayUrl(id: string): void {
+  window.history.replaceState({}, '', `${window.location.pathname}?replay=${encodeURIComponent(id)}`);
+}
+function setGalleryUrl(): void {
+  window.history.replaceState({}, '', `${window.location.pathname}?replays`);
+}
+function clearReplayNavUrl(): void {
+  window.history.replaceState({}, '', window.location.pathname);
+}
 
 const API_BASE = import.meta.env.VITE_API_URL || 'https://api.agentictool.ai/api';
 
@@ -128,6 +177,31 @@ type WSRoute =
 export default function WebDashboard() {
   const { user, login, register, logout, loginWithGithub, isAuthenticated } = useAuth();
   const [panel, setPanel] = useState<Panel>('costs');
+
+  // ── Replay deep-link ────────────────────────────────────────────
+  // Capture the ?replay=<id> param synchronously (before any effects
+  // clear the URL). Also reads sessionStorage so the id survives a
+  // GitHub OAuth redirect (user leaves the page and returns at the
+  // OAuth callback URL without the original query string).
+  const [pendingReplayId, setPendingReplayId] = useState<string | null>(() => {
+    const fromUrl = getInitialReplayId();
+    if (fromUrl) {
+      // Persist so it survives a GitHub OAuth redirect out-and-back.
+      sessionStorage.setItem('ato-pending-replay', fromUrl);
+      return fromUrl;
+    }
+    // Recover after GitHub OAuth redirect (original URL is gone by now).
+    return sessionStorage.getItem('ato-pending-replay');
+  });
+  // Replay gallery index (`?replays`). Survives a login redirect the same way
+  // the single-replay id does, so a marketing-link visitor lands on the gallery.
+  const [pendingGallery, setPendingGallery] = useState<boolean>(() => {
+    if (getInitialGallery()) {
+      sessionStorage.setItem('ato-pending-gallery', '1');
+      return true;
+    }
+    return sessionStorage.getItem('ato-pending-gallery') === '1';
+  });
   const [showOnboarding, setShowOnboarding] = useState(false);
   // v2.16 Wave 5 — mobile nav drawer state. Always false on first
   // render; toggled by the hamburger / backdrop / nav-item click.
@@ -187,7 +261,51 @@ export default function WebDashboard() {
   }, [isAuthenticated]);
 
   if (!isAuthenticated) {
-    return <LoginPage onLogin={login} onRegister={register} onGithub={loginWithGithub} />;
+    // Show the login wall but preserve the pending replay id across login.
+    // Before GitHub OAuth (which navigates away), save id to sessionStorage
+    // so it survives the redirect back.
+    const handleGithub = () => {
+      if (pendingReplayId) {
+        sessionStorage.setItem('ato-pending-replay', pendingReplayId);
+      }
+      loginWithGithub();
+    };
+    return <LoginPage onLogin={login} onRegister={register} onGithub={handleGithub} />;
+  }
+
+  // If a replay id was captured from the URL (or sessionStorage after
+  // GitHub OAuth), render ReplayPage immediately — bypassing onboarding
+  // so the marketing-link visitor lands directly on the replay.
+  if (pendingReplayId) {
+    return (
+      <ReplayPage
+        replayId={pendingReplayId}
+        onBack={() => {
+          setPendingReplayId(null);
+          sessionStorage.removeItem('ato-pending-replay');
+          // If the viewer came in through the gallery, go back to it;
+          // otherwise return to the normal dashboard.
+          if (pendingGallery) setGalleryUrl();
+          else clearReplayUrlParam();
+        }}
+      />
+    );
+  }
+
+  if (pendingGallery) {
+    return (
+      <ReplayGallery
+        onOpen={(id) => {
+          setPendingReplayId(id);
+          setReplayUrl(id);
+        }}
+        onBack={() => {
+          setPendingGallery(false);
+          sessionStorage.removeItem('ato-pending-gallery');
+          clearReplayNavUrl();
+        }}
+      />
+    );
   }
 
   if (showOnboarding) {

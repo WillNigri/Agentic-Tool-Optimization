@@ -447,6 +447,35 @@ export async function getSharedDetail(
   return normalizeSharedDetail(kind, raw);
 }
 
+// ──────────────────────────────────────────────────────────────────
+// Replays — curated benchmark war-room snapshots, any authenticated
+// account can fetch by id. Same shape as SharedDetail; no per-kind
+// id-column normalization needed (backend returns the canonical form).
+// ──────────────────────────────────────────────────────────────────
+
+export async function getReplayDetail(replayId: string): Promise<SharedDetail> {
+  return apiRequest<SharedDetail>(`/replays/${encodeURIComponent(replayId)}`);
+}
+
+/** One card in the replay gallery — summary fields only, no transcript. */
+export interface ReplaySummary {
+  id: string;
+  title: string | null;
+  created_at: string;
+  coordinator: string | null;
+  tags: string[];
+  seat_count: number | null;
+  summary: string | null;
+  kind?: string | null;
+  row_count?: number | null;
+}
+
+/** All published replays, newest first, for the gallery index. */
+export async function listReplays(): Promise<ReplaySummary[]> {
+  const data = await apiRequest<{ replays: ReplaySummary[] }>(`/replays`);
+  return data.replays ?? [];
+}
+
 export async function backfillTeamEvents(
   teamId: string,
   kind: SharedResourceKind,
