@@ -11,6 +11,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, AlertCircle, Search } from 'lucide-react';
 import { getReplayDetail, ApiError, type SharedDetail } from '../lib/api';
 import { SnapshotSection } from '../teamWorkspace/SharedResourceDetailPage';
+import ReplayDataset, { isReplayDatasetSnapshot } from './ReplayDataset';
 
 interface Props {
   replayId: string;
@@ -127,13 +128,12 @@ export default function ReplayPage({ replayId, onBack }: Props) {
         {/* Error state */}
         {!isLoading && error && renderError(error)}
 
-        {/* Replay snapshot — static, plaintext only.
-            All replays are war-rooms (encryption_mode is always 'plaintext'
-            at /replays/:id). If the server ever returns 'e2e', we simply
-            don't render anything useful — that's an API contract violation. */}
-        {detail?.encryption_mode === 'plaintext' && (
-          <SnapshotSection detail={detail} kind="war-room" />
-        )}
+        {detail?.encryption_mode === 'plaintext' &&
+          (isReplayDatasetSnapshot(detail.snapshot) ? (
+            <ReplayDataset replayId={replayId} snapshot={detail.snapshot} />
+          ) : (
+            <SnapshotSection detail={detail} kind="war-room" />
+          ))}
       </main>
 
       {/* Footer — ATO attribution */}

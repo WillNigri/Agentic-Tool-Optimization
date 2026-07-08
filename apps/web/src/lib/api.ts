@@ -466,6 +466,8 @@ export interface ReplaySummary {
   tags: string[];
   seat_count: number | null;
   summary: string | null;
+  kind?: string | null;
+  row_count?: number | null;
 }
 
 /** All published replays, newest first, for the gallery index. */

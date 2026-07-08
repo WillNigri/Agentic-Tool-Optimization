@@ -5,7 +5,8 @@
 // Read-only, no costs (the published snapshots have them stripped).
 
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, Users, ArrowRight, Inbox } from 'lucide-react';
+import { useState } from 'react';
+import { AlertCircle, Users, ArrowRight, Inbox, FolderOpen } from 'lucide-react';
 import { listReplays, ApiError, type ReplaySummary } from '../lib/api';
 
 interface Props {
@@ -67,12 +68,54 @@ function ReplayCard({ r, onOpen }: { r: ReplaySummary; onOpen(id: string): void 
   );
 }
 
+function fmtCount(value: number | null | undefined, noun: string): string {
+  if (value == null) return `0 ${noun}s`;
+  return `${value.toLocaleString()} ${noun}${value === 1 ? '' : 's'}`;
+}
+
+function DatasetCard({ r, onOpen }: { r: ReplaySummary; onOpen(id: string): void }) {
+  return (
+    <button
+      onClick={() => onOpen(r.id)}
+      className="group w-full text-left rounded-lg border border-[#2a2a3a] bg-[#101018] hover:border-[#00FFB2]/40 hover:bg-[#14141d] transition-colors p-4 sm:p-5"
+    >
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#2a2a3a] bg-[#16161e] text-[#00FFB2]">
+          <FolderOpen className="h-5 w-5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 mb-1 text-[11px] uppercase tracking-wide">
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#00FFB2]/10 text-[#00FFB2] font-semibold">
+              Dataset
+            </span>
+            <span className="text-[#8888a0]">{fmtCount(r.row_count, 'run')}</span>
+          </div>
+          <h3 className="text-white font-semibold leading-snug group-hover:text-[#00FFB2] transition-colors">
+            {r.title ?? r.id}
+          </h3>
+          <p className="mt-1 text-sm text-[#8888a0] leading-relaxed">
+            Every single-model solve we ran. Open the full dataset and inspect each row.
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-1 text-xs text-[#5a5a6e] group-hover:text-[#00FFB2] transition-colors shrink-0">
+          Open <ArrowRight className="w-3.5 h-3.5" />
+        </span>
+      </div>
+    </button>
+  );
+}
+
 export default function ReplayGallery({ onOpen, onBack }: Props) {
+  const [visibleCount, setVisibleCount] = useState(30);
   const { data: replays, isLoading, error } = useQuery<ReplaySummary[], ApiError>({
     queryKey: ['replays'],
     queryFn: listReplays,
     retry: (n, err) => !(err instanceof ApiError && [401, 403].includes(err.status)) && n < 2,
   });
+
+  const warRoomReplays = (replays ?? []).filter((r) => r.kind !== 'dataset');
+  const datasetReplays = (replays ?? []).filter((r) => r.kind === 'dataset');
+  const visibleWarRoomReplays = warRoomReplays.slice(0, visibleCount);
 
   return (
     <div className="min-h-screen bg-[#0a0a0f] text-white flex flex-col">
@@ -139,10 +182,40 @@ export default function ReplayGallery({ onOpen, onBack }: Props) {
         )}
 
         {!isLoading && !error && replays && replays.length > 0 && (
-          <div className="space-y-3">
-            {replays.map((r) => (
-              <ReplayCard key={r.id} r={r} onOpen={onOpen} />
-            ))}
+          <div className="space-y-8">
+            {warRoomReplays.length > 0 && (
+              <div className="space-y-3">
+                {visibleWarRoomReplays.map((r) => (
+                  <ReplayCard key={r.id} r={r} onOpen={onOpen} />
+                ))}
+                {visibleCount < warRoomReplays.length && (
+                  <div className="pt-2">
+                    <button
+                      onClick={() => setVisibleCount((count) => count + 30)}
+                      className="inline-flex items-center justify-center rounded-md border border-[#2a2a3a] bg-[#111119] px-4 py-2 text-sm text-[#aaaab8] hover:border-[#00FFB2]/40 hover:text-white transition-colors"
+                    >
+                      Show more
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {datasetReplays.length > 0 && (
+              <section className="space-y-3">
+                <div className="border-t border-[#2a2a3a] pt-4">
+                  <h2 className="text-sm font-semibold text-white">Full run data</h2>
+                  <p className="mt-1 text-sm text-[#8888a0]">
+                    Every single-model solve we ran. Nothing hidden.
+                  </p>
+                </div>
+                <div className="space-y-3">
+                  {datasetReplays.map((r) => (
+                    <DatasetCard key={r.id} r={r} onOpen={onOpen} />
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </main>
