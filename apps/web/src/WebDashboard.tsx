@@ -21,6 +21,7 @@ import SharedResourceDetailPage from './teamWorkspace/SharedResourceDetailPage';
 import TeamSettingsPage from './teamWorkspace/TeamSettingsPage';
 import UserSettingsPage from './UserSettingsPage';
 import ReplayPage from './replay/ReplayPage';
+import ReplayGallery from './replay/ReplayGallery';
 import { type SharedResourceKind, type TeamRow } from './lib/api';
 
 // ──────────────────────────────────────────────────────────────────
@@ -52,6 +53,22 @@ function clearReplayUrlParam(): void {
   // Also clear hash form if present
   if (url.hash.startsWith('#replay=')) url.hash = '';
   window.history.replaceState({}, '', url.toString());
+}
+
+/** True when the URL requests the replay gallery index (`?replays`). */
+function getInitialGallery(): boolean {
+  return new URLSearchParams(window.location.search).has('replays');
+}
+
+/** Point the visible URL at a single replay, the gallery index, or neither. */
+function setReplayUrl(id: string): void {
+  window.history.replaceState({}, '', `${window.location.pathname}?replay=${encodeURIComponent(id)}`);
+}
+function setGalleryUrl(): void {
+  window.history.replaceState({}, '', `${window.location.pathname}?replays`);
+}
+function clearReplayNavUrl(): void {
+  window.history.replaceState({}, '', window.location.pathname);
 }
 
 const API_BASE = import.meta.env.VITE_API_URL || 'https://api.agentictool.ai/api';
@@ -176,6 +193,15 @@ export default function WebDashboard() {
     // Recover after GitHub OAuth redirect (original URL is gone by now).
     return sessionStorage.getItem('ato-pending-replay');
   });
+  // Replay gallery index (`?replays`). Survives a login redirect the same way
+  // the single-replay id does, so a marketing-link visitor lands on the gallery.
+  const [pendingGallery, setPendingGallery] = useState<boolean>(() => {
+    if (getInitialGallery()) {
+      sessionStorage.setItem('ato-pending-gallery', '1');
+      return true;
+    }
+    return sessionStorage.getItem('ato-pending-gallery') === '1';
+  });
   const [showOnboarding, setShowOnboarding] = useState(false);
   // v2.16 Wave 5 — mobile nav drawer state. Always false on first
   // render; toggled by the hamburger / backdrop / nav-item click.
@@ -257,7 +283,26 @@ export default function WebDashboard() {
         onBack={() => {
           setPendingReplayId(null);
           sessionStorage.removeItem('ato-pending-replay');
-          clearReplayUrlParam();
+          // If the viewer came in through the gallery, go back to it;
+          // otherwise return to the normal dashboard.
+          if (pendingGallery) setGalleryUrl();
+          else clearReplayUrlParam();
+        }}
+      />
+    );
+  }
+
+  if (pendingGallery) {
+    return (
+      <ReplayGallery
+        onOpen={(id) => {
+          setPendingReplayId(id);
+          setReplayUrl(id);
+        }}
+        onBack={() => {
+          setPendingGallery(false);
+          sessionStorage.removeItem('ato-pending-gallery');
+          clearReplayNavUrl();
         }}
       />
     );

@@ -1,0 +1,19 @@
+# The ato-dashboard build only needs apps/web (root vercel.json cds into it).
+# Vercel uses THIS file (not .gitignore), so dependency/build/VCS dirs must be
+# listed explicitly or they get uploaded (node_modules alone is ~35k files).
+apps/desktop
+apps/cli
+services
+.claude
+docs
+RELEASES
+scripts
+.github
+.githooks
+
+# never upload deps / build output / VCS — the build runs `npm install` itself
+node_modules
+**/node_modules
+**/target
+**/dist
+.git
