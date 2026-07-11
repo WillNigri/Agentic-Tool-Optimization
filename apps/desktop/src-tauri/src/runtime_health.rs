@@ -13,7 +13,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
 
-const RUNTIMES: &[&str] = &["claude", "codex", "gemini", "hermes", "openclaw"];
+const RUNTIMES: &[&str] = &["claude", "codex", "gemini", "grok-build", "hermes", "openclaw"];
 
 #[derive(Debug, Serialize, Clone)]
 pub struct RuntimeHealthRow {
@@ -506,6 +506,7 @@ fn install_command_for(runtime: &str) -> Option<&'static str> {
         "claude" => Some("npm install -g @anthropic-ai/claude-code@latest"),
         "codex" => Some("npm install -g @openai/codex@latest"),
         "gemini" => Some("npm install -g @google/gemini-cli@latest"),
+        "grok-build" => Some("curl -fsSL https://x.ai/cli/install.sh | bash"),
         _ => None,
     }
 }

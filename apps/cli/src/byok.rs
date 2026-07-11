@@ -1,28 +1,35 @@
 // BYOK env-var passthrough for CLI-runtime dispatches (claude / codex /
-// gemini).
+// gemini / grok-build).
 //
 // Why this exists: the api-providers registry (apps/cli/src/api_dispatch.rs)
 // already handles BYOK for the providers that go through direct HTTPS
 // (minimax, grok, deepseek, qwen, openrouter, google). The CLI runtimes
-// (claude --print, codex exec, gemini -p) spawn a subprocess that does
-// its own auth — historically via the subscription OAuth credentials
-// stored in ~/.claude / ~/.codex / etc. After 2026-06-15, claude --print
-// counts against the Agent SDK credit instead of unlimited subscription;
-// users who want predictable pay-as-you-go billing need to plug in an
-// API key and have ATO pass it to the subprocess.
+// (claude --print, codex exec, gemini -p, grok -p) spawn a subprocess that
+// does its own auth — historically via the subscription OAuth credentials
+// stored in ~/.claude / ~/.codex / ~/.grok / etc. After 2026-06-15, claude
+// --print counts against the Agent SDK credit instead of unlimited
+// subscription; users who want predictable pay-as-you-go billing need to
+// plug in an API key and have ATO pass it to the subprocess.
 //
 // The mechanism is dead simple: read the stored key from llm_api_keys,
 // set the runtime's standard env var on the Command. The CLI subprocess
-// (claude / codex / gemini) reads the env var and authenticates against
-// the API account directly, bypassing the subscription. Anthropic /
-// OpenAI / Google handle the billing distinction on their end — we just
-// have to honour the env-var convention each vendor publishes.
+// reads the env var and authenticates against the API account directly,
+// bypassing the subscription. Vendors handle the billing distinction on
+// their end — we just have to honour the env-var convention each publishes.
 //
 // Precedence: an env var already set in ATO's process environment wins
 // (so the user can `ANTHROPIC_API_KEY=sk-... ato dispatch claude ...`
 // without touching the GUI). Falls back to the llm_api_keys table next.
 // If nothing is configured, we don't set the env var — the subprocess
 // falls through to its own OAuth credentials (subscription).
+//
+// Grok Build note: the CLI documents `XAI_API_KEY` as the API-key env
+// var. ATO's metered API provider stores keys under provider slug `grok`
+// / `GROK_API_KEY`. In api_key mode we inject `XAI_API_KEY` from the
+// stored `grok` key so one key entry serves both paths. OAuth session
+// tokens in ~/.grok/auth.json still take precedence over the env key
+// inside Grok Build itself — if api mode appears to still hit the sub,
+// run `grok logout` first.
 
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
@@ -38,6 +45,9 @@ fn runtime_byok_env(runtime_name: &str) -> Option<(&'static str, &'static str)> 
         "claude" => Some(("ANTHROPIC_API_KEY", "anthropic")),
         "codex" => Some(("OPENAI_API_KEY", "openai")),
         "gemini" => Some(("GEMINI_API_KEY", "google")),
+        // Grok Build CLI reads XAI_API_KEY; stored keys live under
+        // provider slug `grok` (same row as metered `ato dispatch grok`).
+        "grok-build" => Some(("XAI_API_KEY", "grok")),
         _ => None,
     }
 }
@@ -135,9 +145,10 @@ fn read_auth_mode_setting(db_path: &Path, runtime_name: &str) -> Option<String> 
 /// execution_logs.error_message.
 pub fn byok_env_value(db_path: &Path, runtime_name: &str) -> Option<(&'static str, String)> {
     let (env_var, provider_slug) = runtime_byok_env(runtime_name)?;
-    // DEFAULT = subscription. claude/codex/gemini are CLI runtimes with their
-    // own subscription auth; a key stored in ATO is for api-provider dispatch
-    // (`ato dispatch openai …`), NOT for hijacking the CLI's subscription.
+    // DEFAULT = subscription. claude/codex/gemini/grok-build are CLI runtimes
+    // with their own subscription auth; a key stored in ATO is for
+    // api-provider dispatch (`ato dispatch openai …` / `ato dispatch grok …`),
+    // NOT for hijacking the CLI's subscription.
     // The old default ("if a key is stored, inject it") silently billed API
     // credits the moment a user added an Anthropic/OpenAI key — a money
     // footgun (2026-06-18, Will hit it on alo.bot war-rooms). Only inject the
@@ -201,6 +212,10 @@ pub fn billing_surface_for(
         ("codex", Some("subscription")) => Some("codex_cli_subscription"),
         ("gemini", Some("api_key")) => Some("gemini_api"),
         ("gemini", Some("subscription")) => Some("gemini_cli_subscription"),
+        ("grok-build", Some("api_key")) => Some("grok_api"),
+        ("grok-build", Some("subscription")) => Some("grok_build_subscription"),
+        // Metered xAI API provider slug (direct HTTPS).
+        ("grok", _) => Some("grok_api"),
         ("ollama", _) => Some("ollama_local"),
         _ => None,
     }
@@ -349,6 +364,10 @@ mod tests {
             runtime_byok_env("gemini"),
             Some(("GEMINI_API_KEY", "google"))
         );
+        assert_eq!(
+            runtime_byok_env("grok-build"),
+            Some(("XAI_API_KEY", "grok"))
+        );
     }
 
     /// The 2026-07-04 grid-pilot regression: a stored key row whose
@@ -431,9 +450,23 @@ mod tests {
         assert!(runtime_supports_byok("claude"));
         assert!(runtime_supports_byok("codex"));
         assert!(runtime_supports_byok("gemini"));
+        assert!(runtime_supports_byok("grok-build"));
         assert!(!runtime_supports_byok("hermes"));
         assert!(!runtime_supports_byok("openclaw"));
         assert!(!runtime_supports_byok(""));
         assert!(!runtime_supports_byok("CLAUDE")); // case-sensitive
+    }
+
+    #[test]
+    fn billing_surface_grok_build_split() {
+        assert_eq!(
+            billing_surface_for("grok-build", Some("subscription")),
+            Some("grok_build_subscription")
+        );
+        assert_eq!(
+            billing_surface_for("grok-build", Some("api_key")),
+            Some("grok_api")
+        );
+        assert_eq!(billing_surface_for("grok", Some("api_key")), Some("grok_api"));
     }
 }

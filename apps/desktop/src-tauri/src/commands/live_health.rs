@@ -387,7 +387,7 @@ pub fn get_live_context_breakdown() -> Result<ContextBreakdown, String> {
 pub fn get_health_status(db: State<'_, DbState>) -> Result<Vec<RuntimeHealth>, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
 
-    let runtimes = vec!["claude", "codex", "gemini", "hermes", "openclaw"];
+    let runtimes = vec!["claude", "codex", "gemini", "grok-build", "hermes", "openclaw"];
     let mut health_list = Vec::new();
 
     for runtime in runtimes {

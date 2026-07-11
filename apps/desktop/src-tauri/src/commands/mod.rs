@@ -695,11 +695,33 @@ fn parse_ato_version(text: &str) -> Option<(u32, u32, u32)> {
 
 /// Search for a CLI binary by name. The `ato` lookup is version-aware and
 /// cached (see `which_cli_uncached`); everything else resolves live.
+///
+/// `grok-build` is the SuperGrok subscription CLI slug; the binary on
+/// disk is `grok` (official install: `~/.grok/bin/grok`). Distinct from
+/// the metered API provider slug `grok`.
 pub fn which_cli(name: &str) -> Option<String> {
     if name == "ato" {
         return ATO_CLI_PATH_CACHE
             .get_or_init(|| which_cli_uncached("ato"))
             .clone();
+    }
+    if name == "grok-build" {
+        // Prefer PATH / common locations for `grok`, then the official
+        // install path used by https://x.ai/cli/install.sh.
+        if let Some(p) = which_cli_uncached("grok") {
+            return Some(p);
+        }
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_default();
+        let user_bin = std::path::PathBuf::from(home)
+            .join(".grok")
+            .join("bin")
+            .join("grok");
+        if user_bin.is_file() {
+            return user_bin.to_str().map(|s| s.to_string());
+        }
+        return None;
     }
     which_cli_uncached(name)
 }
@@ -1652,10 +1674,31 @@ async fn prompt_agent_inner(
             }
             c
         }
+        "grok-build" => {
+            // SuperGrok / X Premium+ subscription CLI (Grok Build).
+            // Headless: `grok -p <prompt>`. Slug is `grok-build` so it
+            // does not collide with the metered `grok` API provider.
+            let grok_path = which_cli("grok-build").ok_or_else(|| {
+                "Grok Build CLI not found. Install with: curl -fsSL https://x.ai/cli/install.sh | bash\n\
+                 (requires SuperGrok or X Premium+; then `grok login`)\n\
+                 For metered xAI API instead, pick 'grok' in the runtime dropdown with a GROK_API_KEY."
+                    .to_string()
+            })?;
+            let mut c = Command::new(grok_path);
+            c.arg("-p").arg(&prompt);
+            c.arg("--output-format").arg("plain");
+            c.arg("--always-approve");
+            if let Some(m) = &model_override {
+                c.arg("-m").arg(m);
+            } else {
+                c.arg("-m").arg("grok-4.5");
+            }
+            c
+        }
         other => return Err(format!("Unknown runtime: {}", other)),
     };
     cmd.env("PATH", &user_path);
-    // BYOK: forward stored anthropic/openai/google key as the runtime's
+    // BYOK: forward stored anthropic/openai/google/xai key as the runtime's
     // env var. No-op for openclaw/hermes and for users without a stored
     // key (subprocess falls through to its own OAuth credentials).
     if let Some((var, key)) =
@@ -1930,6 +1973,7 @@ fn default_model_for_runtime(runtime: &str) -> Option<&'static str> {
     match runtime {
         "claude" => Some("claude-sonnet-4-6"),
         "codex" => Some("gpt-4.1"),
+        "grok-build" => Some("grok-4.5"),
         "gemini" => Some("gemini-2.5-flash"),
         _ => None,
     }
@@ -6416,7 +6460,7 @@ pub fn create_agent(
     if display_name.trim().is_empty() {
         return Err("display_name cannot be empty".to_string());
     }
-    let allowed = ["claude", "codex", "gemini", "openclaw", "hermes"];
+    let allowed = ["claude", "codex", "gemini", "grok-build", "openclaw", "hermes"];
     if !allowed.contains(&runtime.as_str()) {
         return Err(format!("Unsupported runtime: {}", runtime));
     }
@@ -8511,7 +8555,7 @@ pub fn create_agent_group(
     if display_name.trim().is_empty() {
         return Err("display_name cannot be empty".into());
     }
-    let allowed_runtimes = ["claude", "codex", "gemini", "openclaw", "hermes"];
+    let allowed_runtimes = ["claude", "codex", "gemini", "grok-build", "openclaw", "hermes"];
     if !allowed_runtimes.contains(&runtime.as_str()) {
         return Err(format!("Unsupported runtime: {}", runtime));
     }
@@ -11118,5 +11162,58 @@ mod ato_version_parse_tests {
         let prod = parse_ato_version("ato 2.18.3").unwrap();
         let stale = parse_ato_version("ato 2.3.0-dev").unwrap();
         assert!(prod > stale);
+    }
+}
+
+#[cfg(test)]
+mod grok_build_resolve_tests {
+    use super::which_cli;
+
+    #[test]
+    fn which_cli_resolves_grok_build_when_installed() {
+        let path = which_cli("grok-build");
+        // Machine under test has SuperGrok CLI at ~/.grok/bin/grok.
+        // If missing (CI), skip rather than fail.
+        match path {
+            Some(p) => {
+                assert!(p.contains("grok"), "path should mention grok: {p}");
+                assert!(std::path::Path::new(&p).is_file(), "must exist: {p}");
+            }
+            None => {
+                eprintln!("skip: grok-build CLI not installed on this host");
+            }
+        }
+    }
+
+    /// Live: same argv the desktop PromptBar uses for grok-build.
+    /// Ignored unless ATO_LIVE_GROK=1 so default test suites stay offline.
+    #[test]
+    fn live_dispatch_grok_build_via_app_spawn_path() {
+        if std::env::var("ATO_LIVE_GROK").ok().as_deref() != Some("1") {
+            eprintln!("skip: set ATO_LIVE_GROK=1 to run live SuperGrok dispatch");
+            return;
+        }
+        let path = which_cli("grok-build").expect("grok-build CLI must be installed");
+        let output = std::process::Command::new(&path)
+            .arg("-p")
+            .arg("Reply with exactly: LOCAL_APP_OK")
+            .arg("--output-format")
+            .arg("plain")
+            .arg("--always-approve")
+            .arg("-m")
+            .arg("grok-4.5")
+            .output()
+            .expect("spawn grok-build");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "grok-build exit {:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("LOCAL_APP_OK"),
+            "expected LOCAL_APP_OK in stdout, got: {stdout}"
+        );
     }
 }

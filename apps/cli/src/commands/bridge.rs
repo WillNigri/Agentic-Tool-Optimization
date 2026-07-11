@@ -119,7 +119,10 @@ pub fn resolve_target(conn: &Connection, mention: &str) -> Option<String> {
     // Local CLI runtimes — only a closed set today. Mirrors
     // resolve_runtime_cli's match arm so we don't accept "@foobar"
     // and then bail on dispatch.
-    if matches!(mention, "claude" | "codex" | "gemini" | "openclaw" | "hermes") {
+    if matches!(
+        mention,
+        "claude" | "codex" | "gemini" | "grok-build" | "openclaw" | "hermes"
+    ) {
         return Some(mention.to_string());
     }
     None

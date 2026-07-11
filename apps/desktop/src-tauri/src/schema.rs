@@ -2736,6 +2736,8 @@ pub(crate) fn billing_surface_for_runtime_auth(
         | ("google", Some("api_key"))
         | ("gemini-api", Some("api_key")) => Some("gemini_api"),
         ("gemini", Some("subscription")) => Some("gemini_cli_subscription"),
+        ("grok-build", Some("api_key")) | ("grok", _) => Some("grok_api"),
+        ("grok-build", Some("subscription")) => Some("grok_build_subscription"),
         ("ollama", _) => Some("ollama_local"),
         _ => None,
     }

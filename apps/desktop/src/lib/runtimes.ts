@@ -66,10 +66,13 @@ export const RUNTIME_REGISTRY = {
   claude:     { label: "Claude",     icon: Terminal, hex: "#f97316", tw: "text-orange-400 bg-orange-400/10", kind: "cli" },
   codex:      { label: "Codex",      icon: Cpu,      hex: "#22c55e", tw: "text-green-400 bg-green-400/10",  kind: "cli" },
   gemini:     { label: "Gemini",     icon: Sparkles, hex: "#4285f4", tw: "text-blue-400 bg-blue-400/10",    kind: "cli" },
+  // SuperGrok / X Premium+ subscription CLI (Grok Build). Distinct from
+  // metered API provider slug `grok` below — same split as claude/anthropic.
+  "grok-build": { label: "Grok Build", icon: Terminal, hex: "#e7e5e4", tw: "text-stone-300 bg-stone-400/10", kind: "cli" },
   openclaw:   { label: "OpenClaw",   icon: Server,   hex: "#06b6d4", tw: "text-cyan-400 bg-cyan-400/10",    kind: "cli" },
   hermes:     { label: "Hermes",     icon: Globe,    hex: "#a855f7", tw: "text-purple-400 bg-purple-400/10", kind: "cli" },
   minimax:    { label: "MiniMax",    icon: Zap,      hex: "#1456ff", tw: "text-pink-400 bg-pink-400/10",    kind: "api" },
-  grok:       { label: "Grok",       icon: Cloud,    hex: "#94a3b8", tw: "text-slate-400 bg-slate-400/10",  kind: "api" },
+  grok:       { label: "Grok (API)", icon: Cloud,    hex: "#94a3b8", tw: "text-slate-400 bg-slate-400/10",  kind: "api" },
   deepseek:   { label: "DeepSeek",   icon: Layers,   hex: "#4d6bfe", tw: "text-indigo-400 bg-indigo-400/10", kind: "api" },
   qwen:       { label: "Qwen",       icon: Bot,      hex: "#7c3aed", tw: "text-amber-400 bg-amber-400/10",  kind: "api" },
   openrouter: { label: "OpenRouter", icon: Network,  hex: "#10b981", tw: "text-violet-400 bg-violet-400/10", kind: "api" },
@@ -114,6 +117,10 @@ export const CLI_RUNTIME_MODELS: Partial<Record<RuntimeId, ReadonlyArray<{ id: s
     { id: "gemini-3-flash",     display: "Gemini 3 Flash (fast)" },
     { id: "gemini-2.5-pro",     display: "Gemini 2.5 Pro" },
     { id: "gemini-2.5-flash",   display: "Gemini 2.5 Flash" },
+  ],
+  "grok-build": [
+    { id: "grok-4.5",           display: "Grok 4.5 (coding / SuperGrok)" },
+    { id: "grok-3",             display: "Grok 3" },
   ],
 };
 

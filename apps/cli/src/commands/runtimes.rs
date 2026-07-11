@@ -25,7 +25,7 @@ use crate::output::{emit_human, emit_json, Opts};
 
 /// Runtimes we know how to spawn locally (api providers are excluded
 /// — they're network-only and don't have a binary to verify).
-const RUNTIMES: &[&str] = &["claude", "codex", "gemini", "hermes", "openclaw"];
+const RUNTIMES: &[&str] = &["claude", "codex", "gemini", "grok-build", "hermes", "openclaw"];
 
 #[derive(Debug, Serialize)]
 pub struct HealthRow {
@@ -55,10 +55,10 @@ pub fn run_auth_mode(
     mode: Option<&str>,
     opts: &Opts,
 ) -> Result<()> {
-    // Only the three CLI runtimes have a subscription-vs-key choice.
-    if !matches!(runtime, "claude" | "codex" | "gemini") {
+    // CLI runtimes with a subscription-vs-key choice.
+    if !matches!(runtime, "claude" | "codex" | "gemini" | "grok-build") {
         anyhow::bail!(
-            "auth-mode applies to claude / codex / gemini (CLI runtimes with a subscription); '{}' has no such choice",
+            "auth-mode applies to claude / codex / gemini / grok-build (CLI runtimes with a subscription); '{}' has no such choice",
             runtime
         );
     }
@@ -151,14 +151,24 @@ pub fn run_health_check(opts: &Opts) -> Result<()> {
 }
 
 fn check_one(runtime: &'static str) -> HealthRow {
-    let binary = match which::which(runtime) {
+    // Prefer resolve_runtime_cli so slugs whose binary name differs
+    // (grok-build → `grok`, plus ~/.grok/bin fallback) still resolve.
+    let binary = match crate::runtime::resolve_runtime_cli(runtime) {
         Ok(p) => p,
         Err(_) => {
             return HealthRow {
                 runtime,
                 binary_path: None,
                 status: "missing".into(),
-                detail: Some(format!("'{}' not found on PATH", runtime)),
+                detail: Some(format!(
+                    "'{}' CLI not found (binary not on PATH{})",
+                    runtime,
+                    if runtime == "grok-build" {
+                        " and ~/.grok/bin/grok missing"
+                    } else {
+                        ""
+                    }
+                )),
                 fix_command: install_command_for(runtime).map(String::from),
             };
         }
@@ -468,6 +478,7 @@ fn install_command_for(runtime: &str) -> Option<&'static str> {
         "claude" => Some("npm install -g @anthropic-ai/claude-code@latest"),
         "codex" => Some("npm install -g @openai/codex@latest"),
         "gemini" => Some("npm install -g @google/gemini-cli@latest"),
+        "grok-build" => Some("curl -fsSL https://x.ai/cli/install.sh | bash"),
         // Hermes / OpenClaw aren't on npm; users install via their
         // own docs. Leaving fix_command None nudges them to the
         // upstream README rather than running a wrong-shape command.
@@ -495,6 +506,9 @@ mod tests {
         assert!(install_command_for("claude").unwrap().contains("claude-code"));
         assert!(install_command_for("codex").unwrap().contains("codex"));
         assert!(install_command_for("gemini").unwrap().contains("gemini-cli"));
+        assert!(install_command_for("grok-build")
+            .unwrap()
+            .contains("x.ai/cli/install.sh"));
         assert!(install_command_for("hermes").is_none());
         assert!(install_command_for("openclaw").is_none());
     }

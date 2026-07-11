@@ -689,16 +689,17 @@ fn prepend_agent_persona(
 ///
 /// Mapping (mirrors `byok::runtime_byok_env` but in the opposite
 /// direction — runtime → provider slug):
-///   claude  → "anthropic"
-///   gemini  → "google"
-///   codex   → "openai"  (v2.7.14: unblocked by adding OpenAI to the
-///             api-provider registry — see packages/ato-api-providers
-///             and the v2.8.x docket entry it closed)
+///   claude     → "anthropic"
+///   gemini     → "google"
+///   codex      → "openai"
+///   grok-build → "grok"   (metered xAI API; distinct slug from the
+///                SuperGrok subscription CLI)
 fn api_fallback_for_missing_cli(runtime_name: &str, db_path: &PathBuf) -> Option<&'static str> {
     let fallback_slug = match runtime_name {
         "claude" => "anthropic",
         "gemini" => "google",
         "codex" => "openai",
+        "grok-build" => "grok",
         _ => return None,
     };
     let provider = crate::api_dispatch::find_provider(fallback_slug)?;
@@ -1592,6 +1593,27 @@ pub fn run(
                 cmd.arg("-m").arg(m);
             }
         }
+        "grok-build" => {
+            // Grok Build (SuperGrok / X Premium+ subscription CLI).
+            // Headless single-turn: `grok -p <prompt>` — same role as
+            // `claude --print` / `gemini -p`. Binary is `grok`; ATO
+            // slug is `grok-build` so it does not collide with the
+            // metered `grok` API provider.
+            //
+            // Default posture: full agent tools (it's a coding CLI).
+            // War-room / chat seats that must not edit the tree should
+            // pass a restricted agent permission profile later; for
+            // now we only set --always-approve so headless runs don't
+            // block on interactive permission prompts (no TTY).
+            cmd.arg("-p").arg(&effective_prompt);
+            cmd.arg("--output-format").arg("plain");
+            cmd.arg("--always-approve");
+            if let Some(m) = &model {
+                cmd.arg("-m").arg(m);
+            } else if let Some(def) = runtime::default_model_for_runtime("grok-build") {
+                cmd.arg("-m").arg(def);
+            }
+        }
         "hermes" => {
             cmd.arg("--execute").arg(&effective_prompt);
         }
@@ -2089,18 +2111,19 @@ fn fallback_eligible_class(last_outcome_class: &str) -> bool {
 /// slug that find_provider expects. The Resilience UI in the desktop may
 /// persist either form (CLI slug from the runtime picker, or API slug
 /// from a direct API-provider row). Mirrors api_fallback_for_missing_cli's
-/// mapping (claude→anthropic, gemini→google, codex→openai) but is a pure
-/// string transform with no key / DB check.
+/// mapping (claude→anthropic, gemini→google, codex→openai,
+/// grok-build→grok) but is a pure string transform with no key / DB check.
 ///
 /// Unknown slugs pass through unchanged so that API slugs already stored
-/// in the correct form (e.g. "anthropic", "openai", "google") resolve
-/// correctly, and genuinely unknown slugs still fail find_provider so the
-/// outer loop can skip them.
+/// in the correct form (e.g. "anthropic", "openai", "google", "grok")
+/// resolve correctly, and genuinely unknown slugs still fail find_provider
+/// so the outer loop can skip them.
 pub fn cli_slug_to_api_slug(slug: &str) -> &str {
     match slug {
         "claude" => "anthropic",
         "gemini" => "google",
         "codex"  => "openai",
+        "grok-build" => "grok",
         other    => other,
     }
 }
@@ -3219,7 +3242,7 @@ fn run_remote(
 /// can use a locally-installed CLI subscription (claude/codex/gemini)
 /// as the summariser without requiring an API key.
 ///
-/// Supported runtimes: claude, codex, gemini.
+/// Supported runtimes: claude, codex, gemini, grok-build.
 /// All others return an error listing the accepted names.
 pub fn dispatch_oneshot_subscription(
     runtime: &str,
@@ -3247,10 +3270,22 @@ pub fn dispatch_oneshot_subscription(
                 cmd.arg("-m").arg(m);
             }
         }
+        "grok-build" => {
+            // Summariser only — strip tools so the seat cannot edit the
+            // tree mid close/summary. `--disallowed-tools` is headless.
+            cmd.arg("-p").arg(prompt);
+            cmd.arg("--output-format").arg("plain");
+            cmd.arg("--always-approve");
+            cmd.arg("--disallowed-tools")
+                .arg("run_terminal_cmd,search_replace,write,Agent");
+            if let Some(m) = model {
+                cmd.arg("-m").arg(m);
+            }
+        }
         other => {
             anyhow::bail!(
                 "dispatch_oneshot_subscription: unsupported runtime '{}'. \
-                 Subscription runtimes are: claude, codex, gemini.",
+                 Subscription runtimes are: claude, codex, gemini, grok-build.",
                 other
             );
         }
@@ -4232,12 +4267,23 @@ mod tests {
         );
     }
 
+    /// "grok-build" CLI slug → "grok" API slug.
+    #[test]
+    fn fallback_chain_normalize_grok_build_to_grok() {
+        assert_eq!(
+            super::cli_slug_to_api_slug("grok-build"),
+            "grok",
+            "grok-build must normalize to grok"
+        );
+    }
+
     /// An already-correct API slug passes through unchanged.
     #[test]
     fn fallback_chain_normalize_api_slug_passthrough() {
         assert_eq!(super::cli_slug_to_api_slug("anthropic"), "anthropic");
         assert_eq!(super::cli_slug_to_api_slug("google"), "google");
         assert_eq!(super::cli_slug_to_api_slug("openai"), "openai");
+        assert_eq!(super::cli_slug_to_api_slug("grok"), "grok");
     }
 
     /// An unknown slug (e.g. "hermes") passes through unchanged so
