@@ -31,6 +31,7 @@ use std::process::Command;
 fn runtime_byok_env(runtime_name: &str) -> Option<(&'static str, &'static str)> {
     match runtime_name {
         "claude" => Some(("ANTHROPIC_API_KEY", "anthropic")),
+        "grok-build" => Some(("XAI_API_KEY", "grok")),
         "codex" => Some(("OPENAI_API_KEY", "openai")),
         "gemini" => Some(("GEMINI_API_KEY", "google")),
         _ => None,

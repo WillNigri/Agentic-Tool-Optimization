@@ -85,6 +85,19 @@ const CAPABILITIES: Partial<Record<AgentRuntime, RuntimeCapability>> = {
     },
     note: "Gemini ADK dispatches agents via root_agent.yaml — ATO drops into the CLI and prefixes prompts.",
   },
+  "grok-build": {
+    label: "Grok Build (SuperGrok)",
+    dotClass: "bg-stone-300",
+    canCreateAgent: true,
+    canInstallMcp: false,
+    mcpConfigPath: "~/.grok/config.toml",
+    invocation: {
+      kind: "prompt-prefix",
+      shellCommand: "grok",
+      promptPrefix: (slug) => `[acting as the "${slug}" agent] `,
+    },
+    note: "Subscription CLI via SuperGrok / X Premium+. Headless: grok -p. Distinct from metered Grok API.",
+  },
   openclaw: {
     label: "OpenClaw",
     dotClass: "bg-cyan-400",

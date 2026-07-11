@@ -208,7 +208,8 @@ enum Commands {
     },
     /// Dispatch a prompt to a runtime
     Dispatch {
-        /// Runtime: claude, codex, gemini, openclaw, hermes
+        /// Runtime: claude, codex, gemini, grok-build, openclaw, hermes
+        /// (or an API provider slug: anthropic, openai, google, grok, …)
         runtime: String,
         /// The prompt text
         prompt: String,
@@ -1043,7 +1044,7 @@ enum RuntimesSub {
     ///   ato runtimes auth-mode claude api           # bill API credits
     #[command(name = "auth-mode")]
     AuthMode {
-        /// Runtime: claude | codex | gemini.
+        /// Runtime: claude | codex | gemini | grok-build.
         runtime: String,
         /// subscription | api  (omit to show the current setting).
         mode: Option<String>,
@@ -1353,7 +1354,7 @@ enum AgentsSub {
         /// AND the file's frontmatter has `name:` OR the filename stem is acceptable.
         #[arg(long)]
         slug: Option<String>,
-        /// Runtime: claude, codex, gemini, openclaw, hermes, ollama
+        /// Runtime: claude, codex, gemini, grok-build, openclaw, hermes, ollama
         #[arg(long)]
         runtime: String,
         /// Display name (defaults to slug)

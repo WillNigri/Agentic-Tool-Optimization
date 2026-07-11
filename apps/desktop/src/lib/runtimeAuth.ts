@@ -17,7 +17,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-export type RuntimeId = "claude" | "codex" | "gemini" | "openclaw" | "hermes";
+export type RuntimeId =
+  | "claude"
+  | "codex"
+  | "gemini"
+  | "grok-build"
+  | "openclaw"
+  | "hermes";
 export type AuthMethod = "subscription" | "apiKey";
 
 export type RuntimeAuthState = Partial<Record<RuntimeId, AuthMethod>>;
@@ -31,7 +37,14 @@ export interface RuntimeAuthInfo {
   supportsByok: boolean;
 }
 
-const RUNTIMES: RuntimeId[] = ["claude", "codex", "gemini", "openclaw", "hermes"];
+const RUNTIMES: RuntimeId[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grok-build",
+  "openclaw",
+  "hermes",
+];
 
 function fromWire(m: string | null | undefined): AuthMethod | undefined {
   if (m === "subscription") return "subscription";
@@ -108,6 +121,9 @@ export const RUNTIME_TO_PROVIDER: Record<RuntimeId, string[]> = {
   claude: ["anthropic"],
   codex: ["openai"],
   gemini: ["google", "gemini"],
+  // Grok Build keys live under the metered `grok` provider slug (one key
+  // entry serves both the API provider and the CLI's XAI_API_KEY passthrough).
+  "grok-build": ["grok"],
   openclaw: ["openclaw", "anthropic", "openai"],
   hermes: ["hermes", "anthropic"],
 };

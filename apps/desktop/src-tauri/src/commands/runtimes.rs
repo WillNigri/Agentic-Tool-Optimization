@@ -66,7 +66,14 @@ pub struct AvailableRuntime {
     pub reason: String,
 }
 
-const KNOWN_RUNTIMES: [&str; 5] = ["claude", "codex", "gemini", "openclaw", "hermes"];
+const KNOWN_RUNTIMES: [&str; 6] = [
+    "claude",
+    "codex",
+    "gemini",
+    "grok-build",
+    "openclaw",
+    "hermes",
+];
 
 /// Save a custom CLI path for a runtime (used when auto-detect fails).
 #[tauri::command]

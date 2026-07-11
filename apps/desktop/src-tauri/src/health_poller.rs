@@ -81,7 +81,7 @@ pub struct HealthCheckResult {
 
 /// Check health of all configured runtimes
 fn check_all_runtimes() -> Vec<HealthCheckResult> {
-    let runtimes = vec!["claude", "codex", "gemini", "hermes", "openclaw"];
+    let runtimes = vec!["claude", "codex", "gemini", "grok-build", "hermes", "openclaw"];
     let mut results = Vec::new();
 
     for runtime in runtimes {

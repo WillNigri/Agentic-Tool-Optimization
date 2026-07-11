@@ -48,6 +48,9 @@ function providerForRuntime(runtime: AgentRuntime): string | null {
     case "hermes":     return null; // self-hosted runtime
     case "minimax":    return "minimax";
     case "grok":       return "xai";
+    // Grok Build (subscription CLI) authenticates via its own OAuth like
+    // claude/codex; the same xAI key covers its api_key auth-mode.
+    case "grok-build": return "xai";
     case "deepseek":   return "deepseek";
     case "qwen":       return "qwen";
     case "openrouter": return "openrouter";
