@@ -28,8 +28,10 @@ use ato_bench::{
 use clap::Args;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const PROMPT_WRAPPER: &str = "You are solving a competitive programming problem. Write a COMPLETE \
 Python 3 program that reads ALL input from standard input and writes the answer to standard output. \
@@ -148,6 +150,14 @@ pub struct RunArgs {
     /// Per-test wall-clock limit in milliseconds.
     #[arg(long, default_value_t = 10_000)]
     wall_ms: u64,
+
+    /// Per-dispatch wall-clock limit in seconds for each `ato dispatch`
+    /// child. Subscription CLIs can grind for hours on a usage-window
+    /// exhausted failure (observed 71 min / 2h46m), wedging sequential
+    /// bench runs; this caps each leg so the receipt still books a
+    /// dispatch error instead of requiring an outer gtimeout. 0 disables.
+    #[arg(long, default_value_t = 1500)]
+    dispatch_timeout_secs: u64,
 
     /// Write the full scorecard JSON (the receipt) to this path.
     #[arg(long)]
@@ -778,6 +788,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 None,
                 None,
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -958,6 +969,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 None,
                 None,
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -1018,6 +1030,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                     &wr_id,
                     None,
                     None,
+                    args.dispatch_timeout_secs,
                 ) {
                     Ok(rec) => {
                         totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -1197,6 +1210,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 Some(&recipe.advisor),
                 None,
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -1350,6 +1364,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                     &wr_id,
                     None,
                     None,
+                    args.dispatch_timeout_secs,
                 ) {
                     Ok(rec) => {
                         totals.cost_usd += rec.cost_usd_estimated.unwrap_or(0.0);
@@ -1585,6 +1600,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 None,
                 None,
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     book(&rec, &mut totals);
@@ -1637,6 +1653,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 None,
                 None,
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     book(&rec, &mut totals);
@@ -1816,6 +1833,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                     &wr_id,
                     None,
                     None,
+                    args.dispatch_timeout_secs,
                 ) {
                     Ok(rec) => {
                         book(&rec, &mut totals);
@@ -1851,6 +1869,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                     &wr_id,
                     None,
                     Some(2),
+                    args.dispatch_timeout_secs,
                 ) {
                     Ok(rec) => {
                         book(&rec, &mut totals);
@@ -2062,6 +2081,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 None,
                 None,
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     book(&rec, &mut totals);
@@ -2096,6 +2116,7 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
                 &wr_id,
                 None,
                 Some(2),
+                args.dispatch_timeout_secs,
             ) {
                 Ok(rec) => {
                     book(&rec, &mut totals);
@@ -2191,7 +2212,6 @@ fn run_bench(args: RunArgs, db_path: &str) -> Result<()> {
 // ever auto-continued transcripts for an existing war_room_id, the escalation
 // seat would silently inherit the primary's transcript with no harness-hash
 // change — that would be an ORCHESTRATION_VERSION bump.
-#[allow(clippy::too_many_arguments)]
 /// The `ato dispatch` runtime for a bench leg. Direct API mode uses the
 /// provider slug itself; --via-subscription-cli maps to the vendor CLI
 /// runtime (flat-rate billing). Providers without a subscription CLI are
@@ -2213,6 +2233,69 @@ fn dispatch_runtime_for(provider: &str, via_subscription_cli: bool) -> Result<St
     }
 }
 
+fn validate_subscription_cli_receipt(
+    runtime: &str,
+    requested_model: &str,
+    rec: &DispatchReceipt,
+) -> Result<()> {
+    if !matches!(runtime, "claude" | "codex" | "gemini") {
+        return Ok(());
+    }
+
+    let requested_model = requested_model.trim();
+    let reported_model = rec
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let error_message = rec.error_message.as_deref().unwrap_or("").trim();
+    let unsupported_codex_chatgpt_model = runtime == "codex"
+        && error_message.contains(
+            "model is not supported when using Codex with a ChatGPT account",
+        );
+
+    if unsupported_codex_chatgpt_model {
+        let reported = reported_model.unwrap_or("unknown");
+        bail!(
+            "subscription CLI model rejected for bench task: requested '{requested_model}', \
+             receipt reported '{reported}', and Codex returned '{error_message}'. Bench cannot \
+             emulate omit --model because identity is required, so either use a model the CLI \
+             plan supports or run metered."
+        );
+    }
+
+    if let Some(reported) = reported_model {
+        if reported != requested_model {
+            bail!(
+                "subscription CLI model mismatch for bench task: requested '{requested_model}' \
+                 but the receipt reported '{reported}'. Bench cannot emulate omit --model \
+                 because identity is required, so either use a model the CLI plan supports or \
+                 run metered."
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Kill an entire process group by its leader PID (the child we spawned with
+/// `process_group(0)`, so `pid == pgid`). Kills claude/codex grandchildren
+/// too — plain `Child::kill` only reaps the direct `ato dispatch` child.
+/// Uses `kill(1)` to avoid a `libc` dep (same pattern as ato-bench sandbox).
+#[cfg(unix)]
+fn kill_dispatch_group(pid: u32) {
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg(format!("-{pid}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+fn kill_dispatch_group(_pid: u32) {}
+
+#[allow(clippy::too_many_arguments)]
 fn dispatch_one(
     exe: &std::path::Path,
     runtime: &str,
@@ -2224,6 +2307,7 @@ fn dispatch_one(
     wr_id: &str,
     advisor: Option<&str>,
     war_room_round: Option<u32>,
+    timeout_secs: u64,
 ) -> Result<DispatchReceipt> {
     let mut cmd = Command::new(exe);
     cmd.arg("dispatch")
@@ -2236,7 +2320,9 @@ fn dispatch_one(
         .args(war_room_round.iter().flat_map(|r| ["--war-room-round".to_string(), r.to_string()]))
         .arg("--db")
         .arg(db_path)
-        .env("ATO_DISPATCH_MAX_TOKENS", format!("{max_tokens}"));
+        .env("ATO_DISPATCH_MAX_TOKENS", format!("{max_tokens}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     match advisor {
         Some(adv) => {
             cmd.env("ATO_DISPATCH_ADVISOR", adv);
@@ -2251,22 +2337,75 @@ fn dispatch_one(
     if let Some(t) = temperature {
         cmd.env("ATO_DISPATCH_TEMPERATURE", format!("{t}"));
     }
-    let out = cmd
-        .output()
+    // Fresh process group so a timeout can kill the whole tree
+    // (ato dispatch -> claude/codex CLI), not just the process we hold.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let started = Instant::now();
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("spawn `ato dispatch {runtime}`"))?;
-    if !out.status.success() {
+
+    // Drain pipes on side threads so a large receipt can't fill the pipe
+    // buffer and deadlock the child while we poll try_wait.
+    let stdout_pipe = child.stdout.take().expect("stdout piped");
+    let stderr_pipe = child.stderr.take().expect("stderr piped");
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut pipe = stdout_pipe;
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut pipe = stderr_pipe;
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    // Manual timeout — std::process::Child has no built-in wait_timeout.
+    // Poll try_wait(); on expiry kill the process group then wait so we
+    // leave no zombie. timeout_secs == 0 disables (wait forever).
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break s,
+            None => {
+                if timeout_secs > 0 && started.elapsed() >= Duration::from_secs(timeout_secs) {
+                    let elapsed = started.elapsed().as_secs().max(1);
+                    kill_dispatch_group(child.id());
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_reader.join();
+                    let _ = err_reader.join();
+                    bail!(
+                        "dispatch timed out after {elapsed}s (limit {timeout_secs}s)"
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+
+    let stdout_bytes = out_reader.join().unwrap_or_default();
+    let stderr_bytes = err_reader.join().unwrap_or_default();
+
+    if !status.success() {
         bail!(
             "dispatch exited {:?}: {}",
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            status.code(),
+            String::from_utf8_lossy(&stderr_bytes).trim()
         );
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let start = stdout
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let json_start = stdout
         .find('{')
         .ok_or_else(|| anyhow!("no JSON receipt in dispatch output"))?;
     // Parse the first JSON value and ignore any trailing text.
-    let mut de = serde_json::Deserializer::from_str(&stdout[start..]);
+    let mut de = serde_json::Deserializer::from_str(&stdout[json_start..]);
     let rec = DispatchReceipt::deserialize(&mut de).context("parse dispatch receipt")?;
     // Errored dispatches STILL return their receipt (codex R1 on
     // --self-consistency): an API call that failed after burning tokens
@@ -2281,6 +2420,7 @@ fn dispatch_one(
             eprintln!("  dispatch error (cost still booked): {err}");
         }
     }
+    validate_subscription_cli_receipt(runtime, model, &rec)?;
     Ok(rec)
 }
 
@@ -2525,5 +2665,116 @@ mod tests {
         // no silent API fallback for providers without a subscription CLI
         assert!(dispatch_runtime_for("minimax", true).is_err());
         assert_eq!(dispatch_runtime_for("minimax", false).unwrap(), "minimax");
+    }
+
+    #[test]
+    fn subscription_cli_receipt_rejects_model_mismatch() {
+        let rec = DispatchReceipt {
+            id: None,
+            response: Some("ok".to_string()),
+            model: Some("gpt-4.1".to_string()),
+            cost_usd_estimated: None,
+            advisor: None,
+            tokens_in: None,
+            tokens_out: None,
+            duration_ms: None,
+            status: Some("success".to_string()),
+            error_message: None,
+        };
+        let err = validate_subscription_cli_receipt("codex", "gpt-5", &rec)
+            .expect_err("mismatch must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("requested 'gpt-5'"));
+        assert!(msg.contains("reported 'gpt-4.1'"));
+        assert!(msg.contains("run metered"));
+    }
+
+    #[test]
+    fn subscription_cli_receipt_rejects_codex_chatgpt_model_400() {
+        let rec = DispatchReceipt {
+            id: None,
+            response: None,
+            model: Some("gpt-4.1".to_string()),
+            cost_usd_estimated: None,
+            advisor: None,
+            tokens_in: None,
+            tokens_out: None,
+            duration_ms: None,
+            status: Some("error".to_string()),
+            error_message: Some(
+                "ERROR: HTTP 400: The gpt-5 model is not supported when using Codex with a ChatGPT account."
+                    .to_string(),
+            ),
+        };
+        let err = validate_subscription_cli_receipt("codex", "gpt-5", &rec)
+            .expect_err("unsupported model must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("requested 'gpt-5'"));
+        assert!(msg.contains("reported 'gpt-4.1'"));
+        assert!(msg.contains("omit --model"));
+    }
+
+    /// A sleeping stub must hit the per-dispatch wall-clock limit promptly
+    /// and leave no zombie (process-group kill + wait). Regression for the
+    /// 70+ min usage-window-exhausted grind that wedged sequential benches.
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_one_times_out_and_reaps_child() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Marker file written by a grandchild so we can assert the whole
+        // process group died (plain Child::kill would leave sleep alive).
+        let marker = dir.path().join("still_alive");
+        let stub = dir.path().join("sleep_stub.sh");
+        let marker_s = marker.display().to_string();
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\n\
+                 # Ignore argv (dispatch <runtime> ...). Sleep long; on real\n\
+                 # timeout the process group must die before this finishes.\n\
+                 (sleep 60; touch '{marker_s}') &\n\
+                 sleep 60\n"
+            ),
+        )
+        .expect("write stub");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub");
+
+        let t0 = Instant::now();
+        let result = dispatch_one(
+            &stub,
+            "claude",
+            "model-x",
+            "prompt",
+            "/tmp/ato-bench-timeout-test.db",
+            None,
+            1024,
+            "wr-test",
+            None,
+            None,
+            1, // 1s wall-clock limit
+        );
+        let elapsed = t0.elapsed();
+
+        assert!(result.is_err(), "expected timeout error, got {result:?}");
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("timed out") && msg.contains("s"),
+            "error must name timeout + elapsed seconds, got: {msg}"
+        );
+        // Promptly: well under the stub's 60s sleep (allow poll slack).
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "timeout took too long: {elapsed:?}"
+        );
+
+        // Give a brief moment for any missed grandchild to write the marker.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !marker.exists(),
+            "grandchild survived process-group kill (zombie/orphan)"
+        );
     }
 }
