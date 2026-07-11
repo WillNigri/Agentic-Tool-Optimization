@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 use rusqlite::params;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 // Re-export the grounding mode so the user-facing CLI handler in
@@ -29,6 +29,111 @@ use std::time::Instant;
 // re-export keeps `dispatch` the canonical surface for everything
 // PR-1 added to the dispatch entry point.
 pub use crate::grounding::policy::GroundingMode;
+
+fn append_codex_exec_args(
+    cmd: &mut Command,
+    sandbox: &str,
+    approval_policy: &str,
+    model: Option<&str>,
+    prompt: &str,
+) {
+    cmd.arg("exec")
+        .arg("--skip-git-repo-check")
+        .arg("--sandbox")
+        .arg(sandbox)
+        .arg("-c")
+        .arg(format!("approval_policy=\"{}\"", approval_policy));
+    if let Some(m) = model {
+        cmd.arg("--model").arg(m);
+    }
+    cmd.arg(prompt);
+    // codex 0.142 appends any piped stdin as a `<stdin>` block even
+    // when PROMPT is already present (`codex exec --help`). Force
+    // /dev/null here so nested bench dispatches stay prompt-only.
+    cmd.stdin(Stdio::null());
+}
+
+fn preferred_stderr_message(runtime_name: &str, stderr_text: &str) -> Option<String> {
+    let trimmed = stderr_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+
+    if runtime_name == "codex" {
+        for line in lines.iter().rev() {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
+                if let Some(msg) = codex_json_error_message(&json) {
+                    return Some(msg);
+                }
+            }
+        }
+        for line in lines.iter().rev() {
+            if line.starts_with("ERROR:") || line.starts_with("Error:") {
+                return Some((*line).to_string());
+            }
+        }
+        for line in lines.iter().rev() {
+            if !line.starts_with("Reading additional input from stdin") {
+                return Some((*line).to_string());
+            }
+        }
+    }
+
+    Some(trimmed.to_string())
+}
+
+fn preferred_cli_failure_message(
+    runtime_name: &str,
+    stdout_text: &str,
+    stderr_text: &str,
+    exit_status: std::process::ExitStatus,
+) -> String {
+    if runtime_name == "codex" {
+        let combined = [stderr_text.trim(), stdout_text.trim()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(msg) = preferred_stderr_message(runtime_name, &combined) {
+            return msg;
+        }
+    }
+
+    if let Some(msg) = preferred_stderr_message(runtime_name, stderr_text) {
+        return msg;
+    }
+    let stdout_trimmed = stdout_text.trim();
+    if !stdout_trimmed.is_empty() {
+        return stdout_trimmed.to_string();
+    }
+    format!("{} exited with status {}", runtime_name, exit_status)
+}
+
+fn codex_json_error_message(v: &serde_json::Value) -> Option<String> {
+    if let Some(msg) = v
+        .get("error")
+        .and_then(|err| err.get("message"))
+        .and_then(|msg| msg.as_str())
+    {
+        return Some(msg.trim().to_string());
+    }
+    if let Some(msg) = v.get("message").and_then(|msg| msg.as_str()) {
+        return Some(msg.trim().to_string());
+    }
+    if let Some(msg) = v.get("error").and_then(|err| err.as_str()) {
+        return Some(msg.trim().to_string());
+    }
+    None
+}
 
 /// v2.9.0 PR-1 — per-dispatch grounding overrides.
 ///
@@ -1459,16 +1564,13 @@ pub fn run(
             // capability. Labels we can't enforce land in
             // `advisory_only` and are surfaced in the UI / telemetry.
             let codex_flags = ato_agent_permissions::to_codex(&agent_perms);
-            cmd.arg("exec")
-                .arg("--skip-git-repo-check")
-                .arg("--sandbox")
-                .arg(codex_flags.sandbox)
-                .arg("-c")
-                .arg(format!("approval_policy=\"{}\"", codex_flags.approval_policy));
-            if let Some(m) = &model {
-                cmd.arg("--model").arg(m);
-            }
-            cmd.arg(&effective_prompt);
+            append_codex_exec_args(
+                &mut cmd,
+                codex_flags.sandbox,
+                &codex_flags.approval_policy,
+                model.as_deref(),
+                &effective_prompt,
+            );
         }
         "gemini" => {
             // v2.7.8 PR-2 — gemini CLI's enforcement is binary
@@ -1596,11 +1698,12 @@ pub fn run(
         if output.status.success() {
             ("success", Some(truncate(&extracted_response)), None)
         } else {
-            let msg = if stderr_text.is_empty() {
-                format!("{} exited with status {}", runtime_name, output.status)
-            } else {
-                stderr_text.clone()
-            };
+            let msg = preferred_cli_failure_message(
+                runtime_name,
+                &response_text,
+                &stderr_text,
+                output.status,
+            );
             ("error", None, Some(truncate(&msg)))
         };
 
@@ -3136,16 +3239,7 @@ pub fn dispatch_oneshot_subscription(
             cmd.arg("--allowedTools").arg("");
         }
         "codex" => {
-            cmd.arg("exec")
-                .arg("--skip-git-repo-check")
-                .arg("--sandbox")
-                .arg("read-only")
-                .arg("-c")
-                .arg("approval_policy=\"never\"");
-            if let Some(m) = model {
-                cmd.arg("--model").arg(m);
-            }
-            cmd.arg(prompt);
+            append_codex_exec_args(&mut cmd, "read-only", "never", model, prompt);
         }
         "gemini" => {
             cmd.arg("-p").arg(prompt);
@@ -3193,6 +3287,10 @@ pub fn dispatch_oneshot_subscription(
 mod tests {
     use super::*;
     use rusqlite::Connection;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
 
     fn agents_schema() -> &'static str {
         // Test fixture mirrors the production schema (apps/desktop/
@@ -3404,6 +3502,89 @@ mod tests {
         let codex_flags = ato_agent_permissions::to_codex(&perms);
         assert_eq!(codex_flags.sandbox, "workspace-write");
         assert_eq!(codex_flags.approval_policy, "never");
+    }
+
+    #[test]
+    fn codex_exec_args_force_null_stdin() {
+        let probe_path = std::env::temp_dir().join(format!(
+            "ato-codex-stdin-probe-{}-{}.sh",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::write(
+            &probe_path,
+            "#!/bin/sh\nperl -e 'my @s=stat(STDIN); printf qq(mode=%o\\n), ($s[2] & 0170000); print join(qq(\\n), @ARGV), qq(\\n);' -- \"$@\"\n",
+        )
+        .expect("write probe");
+        fs::set_permissions(&probe_path, fs::Permissions::from_mode(0o755))
+            .expect("chmod probe");
+
+        let mut cmd = Command::new(&probe_path);
+        cmd.stdin(Stdio::piped());
+        append_codex_exec_args(
+            &mut cmd,
+            "read-only",
+            "never",
+            Some("gpt-5"),
+            "prompt body",
+        );
+        let out = cmd.output().expect("run probe");
+        let _ = fs::remove_file(&probe_path);
+
+        assert!(out.status.success(), "probe must succeed");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.starts_with("mode=20000\n"),
+            "stdin must be a char device (/dev/null), not a pipe: {stdout}"
+        );
+        assert!(
+            stdout.contains("--model\ngpt-5\nprompt body\n"),
+            "probe must receive the codex exec argv: {stdout}"
+        );
+    }
+
+    #[test]
+    fn codex_error_prefers_error_line_over_stdin_notice() {
+        let stderr = "Reading additional input from stdin...\nERROR: HTTP 400: The gpt-5 model is not supported when using Codex with a ChatGPT account.\n";
+        let got = preferred_stderr_message("codex", stderr).expect("must extract error");
+        assert_eq!(
+            got,
+            "ERROR: HTTP 400: The gpt-5 model is not supported when using Codex with a ChatGPT account."
+        );
+    }
+
+    #[test]
+    fn codex_error_prefers_json_error_message() {
+        let stderr = "Reading additional input from stdin...\n{\"type\":\"error\",\"error\":{\"message\":\"HTTP 400: The gpt-5 model is not supported when using Codex with a ChatGPT account.\"}}\n";
+        let got = preferred_stderr_message("codex", stderr).expect("must extract error");
+        assert_eq!(
+            got,
+            "HTTP 400: The gpt-5 model is not supported when using Codex with a ChatGPT account."
+        );
+    }
+
+    #[test]
+    fn codex_cli_failure_message_prefers_error_from_live_mixed_output_stream() {
+        let stderr = "Reading additional input from stdin...\nOpenAI Codex v0.142.5\n";
+        let stdout = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thr_123\"}\n",
+            "ERROR: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",",
+            "\"message\":\"The model gpt-5 is not supported when using Codex with a ChatGPT account.\",",
+            "\"param\":\"model\",\"code\":\"unsupported_model\"}}\n",
+            "{\"type\":\"turn.failed\"}\n",
+        );
+
+        let got = preferred_cli_failure_message(
+            "codex",
+            stdout,
+            stderr,
+            std::process::ExitStatus::from_raw(1 << 8),
+        );
+
+        assert!(
+            got.contains("not supported when using Codex with a ChatGPT account"),
+            "must surface the unsupported-model 400, got: {got}"
+        );
     }
 
     // v2.7.8 PR-5a — auto-fallback lookup tests. The fallback only
