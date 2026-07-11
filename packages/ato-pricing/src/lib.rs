@@ -103,6 +103,10 @@ pub const MODEL_PRICES: &[(&str, f64, f64)] = &[
     ("grok-2-latest", 2.0, 10.0),
     ("grok-2-1212", 2.0, 10.0),
     ("grok-3", 3.0, 15.0),
+    // grok-4.5: $2/$6 per MTok (xAI published API rates, 2026-07;
+    // sources: openrouter.ai/x-ai/grok-4.5 and x.ai/api). xAI bills a
+    // higher rate above 200K context; this registry does not model that tier.
+    ("grok-4.5", 2.0, 6.0),
     // ---- DeepSeek ----
     ("deepseek-chat", 0.27, 1.10),
     ("deepseek-coder", 0.27, 1.10),
@@ -167,7 +171,8 @@ pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
         "deepseek" => &["deepseek-chat", "deepseek-reasoner"],
         "qwen" => &["qwen-turbo", "qwen-plus", "qwen-max"],
         "minimax" => &["MiniMax-Text-01", "MiniMax-M2", "MiniMax-M2.7-highspeed"],
-        "grok" => &["grok-2-latest", "grok-3"],
+        // cheapest-output-rate first: grok-4.5 ($6) < grok-2 ($10) < grok-3 ($15)
+        "grok" => &["grok-4.5", "grok-2-latest", "grok-3"],
         "zai" => &["glm-4.5-flash", "glm-4.7-flash", "glm-4.5-air", "glm-4.5", "glm-4.6", "glm-5.2"],
         _ => &[],
     }
@@ -384,6 +389,7 @@ mod tests {
         assert!(pricing_for_model("gemini-2.5-flash").is_some(), "the 2026-05-16 gap");
         assert!(pricing_for_model("MiniMax-M2.7-highspeed").is_some());
         assert!(pricing_for_model("gpt-4.1").is_some());
+        assert!(pricing_for_model("grok-4.5").is_some(), "grok-build default / subscription-equivalent receipts");
         // Unknown returns None (surfaces as "$? pricing missing" in UI)
         assert!(pricing_for_model("this-model-does-not-exist").is_none());
     }
@@ -582,6 +588,7 @@ mod tests {
             ("qwen-plus",        0.40, 1.20),
             // Grok
             ("grok-3",           3.0, 15.0),
+            ("grok-4.5",         2.0,  6.0), // xAI API 2026-07; no >200K tier modeled
         ];
         for (model, want_in, want_out) in cases {
             let (got_in, got_out) =

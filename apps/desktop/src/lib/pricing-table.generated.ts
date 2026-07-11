@@ -41,6 +41,7 @@ export const PRICING_PER_M_TOKENS: Record<string, { in: number; out: number }> =
   "grok-2-latest": { in: 2, out: 10 },
   "grok-2-1212": { in: 2, out: 10 },
   "grok-3": { in: 3, out: 15 },
+  "grok-4.5": { in: 2, out: 6 },
   "deepseek-chat": { in: 0.27, out: 1.1 },
   "deepseek-coder": { in: 0.27, out: 1.1 },
   "deepseek-reasoner": { in: 0.55, out: 2.19 },
