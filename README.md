@@ -50,6 +50,23 @@ curl -fsSL https://agentictool.ai/install.sh | sh && ato demo-war-room
 
 ---
 
+## Research (open multi-model coding benchmark)
+
+**Finding: higher floor, lower ceiling.** We ran nine single models and nine coordination recipes on **49** contamination-audited LiveCodeBench coding tasks (execution-graded, metered receipts). Multi-model coordination did **not** beat the best single model. It lifted weak models (~+9 problems) and capped peaks (war rooms can lose to their own best member). Cascades were limited by the **verifier gate**, not the strong closer. Full write-up, draft paper, and re-run path:
+
+| | |
+|---|---|
+| **Human summary** | [Does multi-model coordination beat a single model?](https://agentictool.ai/posts/does-multi-model-coordination-beat-a-single-model) |
+| **Full paper (HTML)** | [Coordination benchmark paper](https://agentictool.ai/posts/coordination-benchmark-paper.html) |
+| **Markdown · PDF** | [`.md`](https://agentictool.ai/posts/coordination-benchmark-paper.md) · [PDF](https://agentictool.ai/posts/coordination-benchmark-paper.pdf) |
+| **In-repo guide** | [`docs/research/`](./docs/research/README.md) |
+| **Discussion** | [#210 — Coordination benchmark (open receipts)](https://github.com/WillNigri/Agentic-Tool-Optimization/discussions/210) |
+| **Re-run with your keys** | See [open-box router](#the-open-box-router--bench-with-your-keys-route-with-receipts) (`ato bench run`, cascade recipes) |
+
+Practical takeaway: **coordinate when you cannot pick/afford the best model; route to one model when you can.** ATO’s job is that decision with receipts, per task — not “always run five models.”
+
+---
+
 ## What's new on main (unreleased)
 
 - **The open-box router.** `ato bench run` (verifiable sandboxed code-exec grading of pinned

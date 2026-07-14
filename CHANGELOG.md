@@ -4,6 +4,11 @@ All notable changes to ATO are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Research
+- **Open multi-model coordination benchmark published.** Human write-up, full draft paper (HTML + Markdown + PDF), and in-repo map under [`docs/research/`](./docs/research/README.md). Headline: on 49 contamination-audited LiveCodeBench tasks, multi-model coordination raised the floor and lowered the ceiling — it did **not** beat the best single model; cascades were limited by the verifier gate. Links: [summary](https://agentictool.ai/posts/does-multi-model-coordination-beat-a-single-model), [paper](https://agentictool.ai/posts/coordination-benchmark-paper.html). Re-run path: `ato bench run` / cascade recipes (see README open-box router). Discussion: [#210](https://github.com/WillNigri/Agentic-Tool-Optimization/discussions/210).
+
 ## [2.18.11] — 2026-06-19
 
 ### Added
